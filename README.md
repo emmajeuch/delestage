@@ -2,6 +2,8 @@
 
 Jeu d'horreur à la première personne dans un labyrinthe, sur le fonctionnement de Pac-Man. Web, three.js.
 
+Jouer : https://emmajeuch.github.io/delestage/ (branche `gh-pages`, faite à partir de `npm.cmd run build`).
+
 ```powershell
 npm.cmd install
 npm.cmd run dev

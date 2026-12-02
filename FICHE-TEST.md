@@ -4,7 +4,9 @@ Ton idée : « un pac-man d'horreur à la première personne ». Tu es dans un p
 
 ## Lancer le jeu
 
-Dans un terminal ouvert dans le dossier du jeu :
+En ligne : https://emmajeuch.github.io/delestage/ (ordinateur avec clavier).
+
+Ou en local, dans un terminal ouvert dans le dossier du jeu :
 
 ```powershell
 npm.cmd run dev
