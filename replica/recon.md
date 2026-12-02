@@ -1,7 +1,7 @@
 # Recon map : Pac-Man (arcade, 1980)
 
 Portée : le fonctionnement seulement (labyrinthe, pastilles, super-pastilles, fantômes et leurs IA, niveaux, score, vies), pour un jeu d'horreur à la première personne à nous. Rien du code, des images, des sons, des textes ni du nom d'origine.
-Pour : Emma, tâche 49 (essai (b) des générateurs).
+Pour : un jeu d'horreur à la première personne.
 Date : 2026-12-01
 
 ## Sources

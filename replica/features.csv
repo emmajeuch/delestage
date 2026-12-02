@@ -14,8 +14,8 @@ Score et meilleur score gardé,score,must,yes,yes,localStorage
 Niveaux plus durs (vitesse effroi plus court),niveaux,must,yes,yes,
 Écran titre / menu,interface,must,yes,yes,
 Fin de partie,interface,must,yes,yes,
-Pause,interface,must,no,yes,demandé par Emma
-Réglages (son sensibilité luminosité),interface,must,no,yes,demandé par Emma
+Pause,interface,must,no,yes,ajouté au jeu
+Réglages (son sensibilité luminosité),interface,must,no,yes,ajouté au jeu
 Vue à la première personne,horreur,must,no,yes,le cœur de l'idée
 Peur : son spatial lumière apparitions,horreur,must,no,yes,Web Audio en code
 Graphismes sons noms d'origine,identité,skip,yes,skip,appartiennent à l'original
