@@ -12,6 +12,14 @@ npm.cmd run dev
 
 Puis ouvre http://localhost:5191 dans Chrome. Mets un casque : on repère les ennemis à l'oreille.
 
+## Version 2 (2/12), d'après tes retours
+
+- Plus rapide : la marche va environ 25 % plus vite, et Espace fait courir tant que la petite jauge blanche tient (3 s, elle se recharge en marchant).
+- Commandes simples, réglées par défaut : ↑ pour avancer, ← ou → pour tourner au prochain croisement (le virage se prend tout seul, comme dans Pac-Man), ↓ pour faire demi-tour. Plus besoin de la souris. L'ancienne façon (souris et ZQSD) reste dans Réglages → Commandes → Libres.
+- Une petite carte toujours affichée en bas à droite, avec les gélules qui restent ; M ouvre la grande. Deux fois par étage, un talkie bleu tombe dans un couloir loin de toi : si tu le ramasses, les quatre apparaissent sur la carte pendant 12 secondes.
+- Graphismes faits dans Blender (scripts dans `tools/blender/`) : les quatre ennemis (la Roue pousse son pied à perfusion, le Bip a un moniteur à la place de la tête, la Toux porte une blouse et un masque, l'Écho est à moitié transparent), le mobilier (brancards, lits, fauteuils roulants, chaises, chariot renversé, porte de la morgue, néons), la fusée, les gélules, le talkie, les objets bonus et les textures des murs, des sols et des plafonds.
+- Effets : halo autour des lumières, grain et vignette, image qui se tord et se dédouble quand l'un d'eux est tout près, faisceau de la lampe et poussière qui flotte dedans, fusée tenue en main avec ses braises, étincelles des néons quand le courant saute, cendres quand un ennemi brûle.
+
 ## Ce qui vient de Pac-Man, et ce qui est à nous
 
 Le fonctionnement est celui de Pac-Man, étudié avec Replica (`replica/recon.md`) :
@@ -26,27 +34,29 @@ Le reste est à nous : le nom, l'hôpital, les cinq plans, les sons, les ennemis
 
 ## Ce que j'ai vérifié
 
-- 6 tests automatiques (`npm.cmd test`) : les plans n'ont aucun cul-de-sac, chaque ennemi vise sa propre case, un pilote automatique finit les cinq étages (75 à 90 s chacun quand les ennemis restent à la morgue), mort et fin de partie, fusée et points, trois minutes de poursuite sans qu'aucun ennemi traverse un mur.
+- 8 tests automatiques (`npm.cmd test`) : les plans n'ont aucun cul-de-sac, chaque ennemi vise sa propre case, un pilote automatique finit les cinq étages, mort et fin de partie, fusée et points, trois minutes de poursuite sans qu'aucun ennemi traverse un mur, la course, le talkie.
+- Version 2 dans le navigateur intégré : virages au prochain croisement, demi-tour, course, petite carte, les cinq étages avec leurs textures et leur mobilier, ennemis normaux et effrayés, fusée en main. Deux minutes et demie de partie au hasard (morts et fin de partie comprises) sans une erreur. Une image coûte environ 2 ms avec tous les effets.
 - Dans le navigateur intégré : menu, réglages, aide, les cinq étages, coupure de courant, fusée, mort avec apparition, carte « il te reste 2 vies », fin de partie gagnée et perdue, records, plan (Tab), pause. Aucune erreur dans la console, y compris dans la version compilée (`npm.cmd run build`).
 - Le son produit un signal (ambiance, ennemi proche, cri), mais personne ne l'a encore écouté.
 
 ## Ce que je n'ai pas pu tester
 
-- Jouer pour de vrai, souris capturée : le navigateur intégré était masqué et tournait au ralenti. J'ai fait avancer le jeu pas à pas.
-- Les images par seconde sur ton PC. Le rendu prend moins d'une milliseconde par image ; ça devrait suffire.
+- Jouer pour de vrai au clavier : le navigateur intégré était masqué et tournait au ralenti. J'ai fait avancer le jeu pas à pas.
+- Les images par seconde sur ton PC.
 - La difficulté ressentie. Si c'est trop dur, Réglages → Difficulté → Douce.
 
 ## À tester par toi
 
-- [ ] Le menu s'ouvre ; « Commencer » lance l'étage 1 ; clic dans le jeu, la souris tourne la vue.
-- [ ] ZQSD pour marcher (ou les flèches) ; on tourne sans accrocher les angles.
+- [ ] Le menu s'ouvre ; « Commencer » lance l'étage 1.
+- [ ] ↑ fait avancer ; ← ou → appuyé un peu avant un croisement fait tourner au bon endroit ; ↓ fait demi-tour ; Espace fait courir.
+- [ ] La petite carte montre les gélules ; le talkie bleu clignote dessus, et une fois ramassé les quatre s'y affichent 12 s.
 - [ ] Le courant saute : noir, bruit sourd, message. Puis les néons reviennent.
 - [ ] On entend chaque ennemi de son côté : grincement, bip, écho, toux. Le cœur s'accélère quand l'un d'eux approche.
 - [ ] Une fusée rouge : lumière rouge, les ennemis pâlissent et fuient ; en toucher un le renvoie à la morgue.
 - [ ] Se faire attraper : le visage, le cri, puis « Il te reste 2 vies ».
 - [ ] Silhouettes au bout des couloirs pendant le noir, éclairs aux fenêtres, sirène au loin.
-- [ ] Tab maintenu : le plan de l'étage avec les gélules restantes.
-- [ ] Échap : pause ; Réglages : volume, sensibilité, luminosité, champ de vision, difficulté, apparitions réduites.
+- [ ] M : la grande carte, M encore pour la fermer.
+- [ ] Échap : pause ; Réglages : commandes, volume, sensibilité, luminosité, champ de vision, difficulté, apparitions réduites, petite carte.
 - [ ] Finir un étage : carte de l'étage suivant. Fin du cinquième : écran « Fin de l'alerte ».
 - [ ] Perdre les trois vies : écran « Garde terminée », le score dans les records.
 

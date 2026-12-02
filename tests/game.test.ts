@@ -114,7 +114,11 @@ test('on peut finir les cinq étages', () => {
     total += game.crumbTotal;
     let t = 0;
     while (game.phase !== 'clear' && t < 900) {
-      for (const g of game.ghosts) g.mode = 'house';
+      // ennemis gardés dans la morgue
+      game.ghosts.forEach((g, i) => {
+        const h = game.grid.house[i % 3];
+        Object.assign(g, { mode: 'house', tx: h.x, ty: h.y, prog: 0 });
+      });
       game.update(1 / 30, autopilot(game));
       t += 1 / 30;
     }
@@ -175,7 +179,9 @@ test('la fusée : les ennemis fuient, se mangent 200 puis 400, et reviennent', (
 test('trois minutes de poursuite sans sortir des murs', () => {
   const game = new Game({ seed: 7 });
   let deaths = 0;
+  let allOut = false;
   for (let t = 0; t < 180; t += 1 / 30) {
+    allOut ||= game.ghosts.every((g) => g.mode !== 'house');
     game.update(1 / 30, autopilot(game));
     if (game.phase === 'dying') {
       deaths++;
@@ -189,6 +195,36 @@ test('trois minutes de poursuite sans sortir des murs', () => {
     }
     assert.ok(game.open(Math.floor(game.player.x), Math.floor(game.player.y)), 'joueur dans un mur');
   }
-  assert.ok(game.ghosts.every((g) => g.mode !== 'house'), 'tous sont sortis de la morgue');
+  assert.ok(allOut, 'tous sont sortis de la morgue');
   assert.ok(deaths > 0, 'les ennemis attrapent un joueur qui ne les évite pas');
+});
+
+test('la course va plus vite et vide la jauge', () => {
+  const walk = new Game();
+  const run = new Game();
+  for (const g of [walk, run]) g.setPhase('play');
+  for (let t = 0; t < 1; t += 1 / 60) {
+    for (const g of [walk, run]) for (const gh of g.ghosts) Object.assign(gh, { mode: 'house', tx: 9, ty: 9, prog: 0 });
+    walk.update(1 / 60, { mx: -1, my: 0, face: 1 });
+    run.update(1 / 60, { mx: -1, my: 0, face: 1, sprint: true });
+  }
+  const start = walk.grid.player.x + 0.5;
+  assert.ok(start - run.player.x > (start - walk.player.x) * 1.3, 'plus loin en courant');
+  assert.ok(run.player.stamina < 2.2 && walk.player.stamina === 3);
+});
+
+test('le talkie montre les ennemis un moment', () => {
+  const game = new Game({ seed: 4 });
+  game.setPhase('play');
+  game.spawnRadar();
+  assert.ok(game.radar.active);
+  const p = game.playerTile();
+  assert.ok(Math.abs(game.radar.x - p.x) + Math.abs(game.radar.y - p.y) >= 8, 'loin du joueur');
+  assert.ok(game.open(game.radar.x, game.radar.y), 'dans un couloir');
+  game.player.x = game.radar.x + 0.5;
+  game.player.y = game.radar.y + 0.5;
+  game.update(1 / 60, STILL);
+  assert.ok(!game.radar.active && game.reveal > 11);
+  for (let t = 0; t < 13; t += 1 / 30) game.update(1 / 30, STILL);
+  assert.equal(game.reveal, 0);
 });

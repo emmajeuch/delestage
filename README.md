@@ -13,8 +13,15 @@ Ouvrir http://localhost:5191. Tests : `npm.cmd test`. Version à mettre en ligne
 - `src/rules.ts` : les tables de niveaux ; `src/mazes.ts` : les cinq plans.
 - `src/world.ts` : le rendu ; `src/audio.ts` : les sons ; `src/main.ts` : menus, commandes, peur.
 - `replica/` : l'étude du fonctionnement de Pac-Man (règles seulement, rien de son code, de ses images ni de ses sons).
+- `src/fx.ts` : halo, grain, faisceau de la lampe, poussière, étincelles.
+- `tools/blender/` : les modèles (`modeles.py` → `src/assets/modeles.glb`) et les textures (`textures.py` → `src/assets/tex/`), faits par script. Pour les refaire :
+
+```powershell
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup -P tools/blender/modeles.py -- src/assets/modeles.glb
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup -P tools/blender/textures.py -- src/assets/tex
+```
 
 ## Licences
 
 - three.js : MIT. Vite, TypeScript : MIT / Apache-2.0 (outils de construction).
-- Images, textures, modèles et sons : faits en code dans ce dépôt, aucun fichier extérieur.
+- Modèles et textures : faits par les scripts Blender de ce dépôt. Sons et effets : faits en code. Aucun fichier extérieur.

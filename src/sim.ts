@@ -33,7 +33,10 @@ export type GameEvent =
   | { type: 'mode'; chase: boolean }
   | { type: 'frightEnd' }
   | { type: 'release'; id: number }
-  | { type: 'revive'; id: number };
+  | { type: 'revive'; id: number }
+  | { type: 'radarSpawn' }
+  | { type: 'radarTake' }
+  | { type: 'radarGone' };
 
 export type Phase = 'ready' | 'play' | 'dying' | 'clear' | 'over' | 'won';
 
@@ -47,6 +50,7 @@ export interface Input {
   mx: number; // déplacement voulu, en cases (repère du plan), longueur <= 1
   my: number;
   face: number; // direction regardée (0..3), sert quand on ne bouge pas
+  sprint?: boolean;
 }
 
 export const READY_TIME = 2.5;
@@ -65,7 +69,7 @@ export class Game {
   ratio = 1;
   phase: Phase = 'ready';
   phaseTime = 0;
-  player = { x: 0, y: 0, dir: 1 };
+  player = { x: 0, y: 0, dir: 1, stamina: R.STAMINA, running: false };
   ghosts: Ghost[] = [];
   modeIndex = 0;
   modeTime = 0;
@@ -77,6 +81,8 @@ export class Game {
   idle = 0;
   elroySuspended = false;
   bonus = { active: false, time: 0 };
+  radar = { active: false, time: 0, x: 0, y: 0 };
+  reveal = 0;
   killer = -1;
   events: GameEvent[] = [];
   opts: Options;
@@ -122,7 +128,7 @@ export class Game {
 
   resetPositions() {
     const g = this.grid;
-    this.player = { x: g.player.x + 0.5, y: g.player.y + 0.5, dir: 1 };
+    this.player = { x: g.player.x + 0.5, y: g.player.y + 0.5, dir: 1, stamina: R.STAMINA, running: false };
     const mid = g.house[Math.floor(g.house.length / 2)];
     const homes = [g.ghostStart, mid, g.house[0], g.house[g.house.length - 1]];
     const corners = [
@@ -148,6 +154,8 @@ export class Game {
     this.combo = 0;
     this.idle = 0;
     this.bonus = { active: false, time: 0 };
+    this.radar = { active: false, time: 0, x: 0, y: 0 };
+    this.reveal = 0;
     this.killer = -1;
     this.setPhase('ready');
   }
@@ -216,8 +224,13 @@ export class Game {
     const sp = R.speeds(this.level);
     // joueur
     const len = Math.hypot(input.mx, input.my);
+    const pl = this.player;
+    // ponytail: la course ne repart qu'au-dessus d'un quart de jauge, pour éviter le hoquet à vide
+    pl.running = !!input.sprint && len > 0.1 && pl.stamina > (pl.running ? 0 : R.STAMINA / 4);
+    pl.stamina = pl.running ? Math.max(0, pl.stamina - dt) : Math.min(R.STAMINA, pl.stamina + dt * R.STAMINA_REGEN);
     if (len > 0.1) {
-      const k = (R.BASE_SPEED * (this.fright > 0 ? sp.playerFright : sp.player) * dt) / Math.max(1, len);
+      const run = pl.running ? R.SPRINT : 1;
+      const k = (R.BASE_SPEED * run * (this.fright > 0 ? sp.playerFright : sp.player) * dt) / Math.max(1, len);
       this.movePlayer(input.mx * k, input.my * k);
       this.player.dir = Math.abs(input.mx) > Math.abs(input.my) ? (input.mx < 0 ? 1 : 3) : input.my < 0 ? 0 : 2;
     } else {
@@ -258,6 +271,12 @@ export class Game {
         this.events.push({ type: 'bonusGone' });
       }
     }
+
+    if (this.radar.active && (this.radar.time -= dt) <= 0) {
+      this.radar.active = false;
+      this.events.push({ type: 'radarGone' });
+    }
+    if (this.reveal > 0) this.reveal = Math.max(0, this.reveal - dt);
 
     for (const g of this.ghosts) this.moveGhost(g, this.ghostSpeed(g) * R.BASE_SPEED * dt);
     this.collide();
@@ -309,11 +328,18 @@ export class Game {
         this.bonus = { active: true, time: (9 + this.rng()) * R.TIME_SCALE };
         this.events.push({ type: 'bonusSpawn' });
       }
+      if (R.RADAR_AT.some((f) => this.eaten === Math.round(f * this.crumbTotal))) this.spawnRadar();
       if (this.crumbsLeft === 0) {
         this.events.push({ type: 'clear' });
         this.setPhase('clear');
         return;
       }
+    }
+    if (this.radar.active && t.x === this.radar.x && t.y === this.radar.y) {
+      this.radar.active = false;
+      this.reveal = R.RADAR_REVEAL;
+      this.addScore(R.RADAR_POINTS);
+      this.events.push({ type: 'radarTake' });
     }
     if (this.bonus.active && t.x === this.grid.player.x && t.y === this.grid.player.y) {
       const b = R.BONUS[Math.min(this.level, R.BONUS.length) - 1];
@@ -321,6 +347,23 @@ export class Game {
       this.addScore(b.value);
       this.events.push({ type: 'bonusEat', name: b.name, value: b.value });
     }
+  }
+
+  // Le talkie tombe dans un couloir loin du joueur.
+  spawnRadar() {
+    const { w, h } = this.grid;
+    const p = this.playerTile();
+    const spots: number[] = [];
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const c = this.cell(x, y);
+        if (c === '#' || c === '-' || c === 'h' || c === 'T') continue;
+        if (Math.abs(x - p.x) + Math.abs(y - p.y) >= 8) spots.push(y * w + x);
+      }
+    const i = spots[Math.floor(this.rng() * spots.length)];
+    if (i === undefined) return;
+    this.radar = { active: true, time: R.RADAR_LIFE, x: i % w, y: Math.floor(i / w) };
+    this.events.push({ type: 'radarSpawn' });
   }
 
   addScore(n: number) {

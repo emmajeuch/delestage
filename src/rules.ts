@@ -2,13 +2,21 @@
 // remises à l'échelle d'un jeu à la première personne, plus lent.
 
 export const TILE = 2.5; // mètres par case
-export const BASE_SPEED = 2.3; // cases par seconde à 100 %
+export const BASE_SPEED = 2.9; // cases par seconde à 100 %
+export const SPRINT = 1.45; // course (Maj)
+export const STAMINA = 3; // secondes de course
+export const STAMINA_REGEN = 0.6; // secondes regagnées par seconde de marche
 // ponytail: les durées d'origine sont faites pour une vitesse ~4 fois plus haute ; on les étire d'un seul facteur.
-export const TIME_SCALE = 2;
+export const TIME_SCALE = 1.6;
 export const ORIGINAL_DOTS = 244;
 export const EXTRA_LIFE = 10000;
 export const START_LIVES = 3;
 export const LAST_LEVEL = 5;
+// Talkie de la sécurité : deux fois par étage, il montre les ennemis sur la carte.
+export const RADAR_AT = [0.25, 0.6]; // part des gélules mangées
+export const RADAR_REVEAL = 12; // secondes
+export const RADAR_LIFE = 30; // secondes avant qu'il se taise
+export const RADAR_POINTS = 100;
 
 export const GHOST_POINTS = [200, 400, 800, 1600];
 export const BONUS = [

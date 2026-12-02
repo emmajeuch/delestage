@@ -183,6 +183,19 @@ export class Sound {
     const t = this.ctx.currentTime;
     [660, 880, 990].forEach((f, i) => this.tone(f, 0.5, { gain: 0.08, when: t + i * 0.09 }));
   }
+  radio() {
+    // talkie : souffle, puis des bribes de voix
+    const t = this.ctx.currentTime;
+    this.noise(0.25, { type: 'bandpass', f: 1800, q: 2, gain: 0.25 });
+    for (let i = 0; i < 7; i++)
+      this.tone(320 + Math.random() * 260, 0.09, { type: 'sawtooth', gain: 0.05, when: t + 0.3 + i * 0.12, dest: this.radioBus() });
+    this.noise(1.3, { type: 'bandpass', f: 2200, q: 1.5, gain: 0.08, when: t + 0.25 });
+  }
+  private radioBus() {
+    const f = this.filter('bandpass', 1500, 2);
+    f.connect(this.master);
+    return f;
+  }
   powerCut() {
     this.tone(90, 0.9, { gain: 0.35, to: 25 });
     this.noise(0.12, { type: 'highpass', f: 2500, gain: 0.25 });

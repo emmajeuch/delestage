@@ -2,6 +2,16 @@
 import * as THREE from 'three';
 import { DX, DY, type Game } from './sim.ts';
 import { TILE } from './rules.ts';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { HorrorShader, makeBeam, makeDust, Sparks } from './fx.ts';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import modelsUrl from './assets/modeles.glb?url';
+// textures cuites dans Blender (tools/blender/textures.py)
+const TEX_URLS = import.meta.glob('./assets/tex/*.jpg', { eager: true, query: '?url', import: 'default' }) as Record<string, string>;
 
 const H = 3; // hauteur sous plafond
 const EYE = 1.6;
@@ -36,98 +46,6 @@ function canvasTex(w: number, h: number, draw: (c: CanvasRenderingContext2D) => 
   t.repeat.set(repeat, repeat);
   t.anisotropy = 4;
   return t;
-}
-
-function grime(c: CanvasRenderingContext2D, w: number, h: number, n: number, alpha: number) {
-  for (let i = 0; i < n; i++) {
-    const x = Math.random() * w;
-    const y = Math.random() * h;
-    const r = 4 + Math.random() * 40;
-    const g = c.createRadialGradient(x, y, 0, x, y, r);
-    g.addColorStop(0, `rgba(20,16,10,${alpha * Math.random()})`);
-    g.addColorStop(1, 'rgba(20,16,10,0)');
-    c.fillStyle = g;
-    c.fillRect(x - r, y - r, r * 2, r * 2);
-  }
-}
-
-function wallTexture(t: Theme) {
-  return canvasTex(256, 512, (c) => {
-    if (t.pattern === 'paint') {
-      c.fillStyle = t.wallHigh;
-      c.fillRect(0, 0, 256, 512);
-      c.fillStyle = t.wallLow;
-      c.fillRect(0, 300, 256, 212);
-      c.fillStyle = t.stripe;
-      c.fillRect(0, 292, 256, 10);
-      c.fillStyle = '#c9c4b5'; // main courante
-      c.fillRect(0, 250, 256, 12);
-      c.fillStyle = 'rgba(0,0,0,0.35)';
-      c.fillRect(0, 262, 256, 4);
-    } else if (t.pattern === 'tiles') {
-      c.fillStyle = t.wallHigh;
-      c.fillRect(0, 0, 256, 512);
-      c.strokeStyle = 'rgba(60,70,70,0.6)';
-      for (let y = 0; y <= 512; y += 32) for (let x = 0; x <= 256; x += 32) c.strokeRect(x, y, 32, 32);
-      c.fillStyle = t.stripe;
-      c.fillRect(0, 320, 256, 32);
-    } else if (t.pattern === 'bricks') {
-      c.fillStyle = '#2a1a14';
-      c.fillRect(0, 0, 256, 512);
-      for (let y = 0; y < 512; y += 32)
-        for (let x = (y / 32) % 2 ? -32 : 0; x < 256; x += 64) {
-          const k = 0.8 + Math.random() * 0.3;
-          c.fillStyle = `rgb(${120 * k},${62 * k},${45 * k})`;
-          c.fillRect(x + 2, y + 2, 60, 28);
-        }
-    } else {
-      c.fillStyle = t.wallHigh;
-      c.fillRect(0, 0, 256, 512);
-      for (let i = 0; i < 4000; i++) {
-        c.fillStyle = `rgba(${Math.random() > 0.5 ? 255 : 0},${Math.random() > 0.5 ? 255 : 0},255,0.04)`;
-        c.fillRect(Math.random() * 256, Math.random() * 512, 2, 2);
-      }
-      c.fillStyle = t.wallLow;
-      c.fillRect(0, 0, 256, 6);
-      c.fillRect(0, 256, 256, 6);
-    }
-    grime(c, 256, 512, 60, 0.35);
-    // coulures
-    for (let i = 0; i < 6; i++) {
-      const x = Math.random() * 256;
-      const g = c.createLinearGradient(0, 0, 0, 512);
-      g.addColorStop(0, 'rgba(40,30,15,0.35)');
-      g.addColorStop(1, 'rgba(40,30,15,0)');
-      c.fillStyle = g;
-      c.fillRect(x, 0, 2 + Math.random() * 4, 200 + Math.random() * 300);
-    }
-  });
-}
-
-function floorTexture(t: Theme) {
-  return canvasTex(256, 256, (c) => {
-    for (let y = 0; y < 8; y++)
-      for (let x = 0; x < 8; x++) {
-        c.fillStyle = (x + y) % 2 ? t.floorA : t.floorB;
-        c.fillRect(x * 32, y * 32, 32, 32);
-      }
-    grime(c, 256, 256, 30, 0.5);
-  }, 1);
-}
-
-function ceilingTexture(t: Theme) {
-  return canvasTex(128, 128, (c) => {
-    c.fillStyle = t.ceiling;
-    c.fillRect(0, 0, 128, 128);
-    c.strokeStyle = 'rgba(0,0,0,0.5)';
-    c.lineWidth = 3;
-    c.strokeRect(0, 0, 128, 128);
-    for (let i = 0; i < 300; i++) {
-      c.fillStyle = 'rgba(0,0,0,0.15)';
-      c.fillRect(Math.random() * 128, Math.random() * 128, 1.5, 1.5);
-    }
-    grime(c, 128, 128, 6, 0.6);
-  });
 }
 
 const windowTex = () =>
@@ -221,98 +139,80 @@ const EYE_COLORS = [0xff4d1a, 0x56ff7a, 0xbfe3ff, 0xffd23a];
 
 export interface Creature {
   group: THREE.Group;
-  body: THREE.Group;
-  skin: THREE.MeshStandardMaterial;
-  eyes: THREE.Mesh[];
+  body: THREE.Object3D;
+  mats: { m: THREE.MeshStandardMaterial; color: THREE.Color; emissive: THREE.Color }[];
+  eyes: THREE.Object3D[];
+  screen?: THREE.MeshStandardMaterial;
   baseScale: number;
-  lean: number;
   phase: number;
 }
 
-export function makeCreature(id: number, eyeColor?: number): Creature {
-  const skin = new THREE.MeshStandardMaterial({ color: 0x0c0b0c, roughness: 0.95, transparent: id === 2, opacity: id === 2 ? 0.75 : 1 });
+// Les modèles viennent de Blender (tools/blender/modeles.py).
+const CREATURE_MODELS = ['Creature_Roue', 'Creature_Bip', 'Creature_Echo', 'Creature_Toux'];
+const PALE = new THREE.Color(0xd6d0c2);
+const PALE_GLOW = new THREE.Color(0x2a2620);
+
+function makeCreature(lib: Map<string, THREE.Object3D>, id: number, eyeColor?: number): Creature {
+  const body = lib.get(CREATURE_MODELS[id < 0 ? 2 : id])!.clone(true);
+  body.position.set(0, 0, 0);
   const group = new THREE.Group();
-  const body = new THREE.Group();
   group.add(body);
-  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.26, 1.1, 4, 10), skin);
-  torso.scale.set(0.9, 1, 0.65);
-  torso.position.y = 1.15;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 12, 10), skin);
-  head.scale.set(0.9, 1.15, 1);
-  head.position.set(0, 1.98, 0.1);
-  body.add(torso, head);
-  for (const s of [-1, 1]) {
-    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 1.45, 6), skin);
-    arm.position.set(s * 0.33, 1.05, 0.08);
-    arm.rotation.z = s * 0.08;
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.06, 6, 5), skin);
-    hand.scale.set(0.7, 2.2, 0.7);
-    hand.position.set(s * 0.39, 0.25, 0.1);
-    body.add(arm, hand);
-  }
-  const eyeMat = new THREE.MeshBasicMaterial({ color: eyeColor ?? EYE_COLORS[id] });
-  const eyes: THREE.Mesh[] = [];
-  for (const s of [-1, 1]) {
-    const e = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), eyeMat);
-    e.position.set(s * 0.07, 2.0, 0.27);
-    group.add(e);
-    eyes.push(e);
-  }
-  if (id === 0) {
-    const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.03, 6, 14), new THREE.MeshStandardMaterial({ color: 0x2a2a2a, metalness: 0.6, roughness: 0.5 }));
-    wheel.position.set(0, 0.15, 0);
-    wheel.rotation.y = Math.PI / 2;
-    body.add(wheel);
-  }
-  if (id === 1) {
-    const led = new THREE.Mesh(new THREE.SphereGeometry(0.025, 6, 5), new THREE.MeshBasicMaterial({ color: 0x56ff7a }));
-    led.position.set(0.08, 1.45, 0.2);
-    led.name = 'led';
-    body.add(led);
-  }
-  const baseScale = [1, 1.12, 1, 0.78][id] ?? 1;
-  const lean = [0.32, 0.05, 0.25, 0.45][id] ?? 0.1;
-  group.scale.setScalar(baseScale);
-  body.rotation.x = lean;
-  group.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) o.castShadow = true;
+  const eyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(eyeColor ?? EYE_COLORS[id]).multiplyScalar(5) });
+  const mats: Creature['mats'] = [];
+  const eyes: THREE.Object3D[] = [];
+  let screen: THREE.MeshStandardMaterial | undefined;
+  body.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = true;
+    if (o.name.startsWith('Oeil')) {
+      mesh.material = eyeMat;
+      eyes.push(o);
+      return;
+    }
+    const m = (mesh.material as THREE.MeshStandardMaterial).clone();
+    mesh.material = m;
+    if (o.name === 'Bip_ecran') screen = m;
+    if (id === 2 || id < 0) {
+      m.transparent = true;
+      m.opacity = 0.72;
+    }
+    mats.push({ m, color: m.color.clone(), emissive: m.emissive.clone() });
   });
-  return { group, body, skin, eyes, baseScale, lean, phase: Math.random() * 10 };
+  const baseScale = id === 1 ? 1.05 : 1;
+  group.scale.setScalar(baseScale);
+  return { group, body, mats, eyes, screen, baseScale, phase: Math.random() * 10 };
 }
 
-function makeBonus(level: number): THREE.Group {
-  const g = new THREE.Group();
-  const m = (c: number) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.6, emissive: c, emissiveIntensity: 0.25 });
-  switch (level) {
-    case 1: {
-      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), m(0x2d6a3a));
-      const brim = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.02, 0.16), m(0x2d6a3a));
-      brim.position.set(0, 0, 0.18);
-      g.add(cap, brim);
-      break;
-    }
-    case 2: {
-      g.add(new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.18, 0.1), m(0xb33a22)));
-      const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.3), m(0xcccccc));
-      ant.position.set(0.1, 0.22, 0);
-      g.add(ant);
-      break;
-    }
-    case 3:
-      g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.34, 12), m(0x9aa2a6)));
-      break;
-    case 4: {
-      g.add(new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.012, 6, 16), m(0xc8b26a)));
-      const key = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.16, 0.01), m(0xc8c8c8));
-      key.position.y = -0.12;
-      g.add(key);
-      break;
-    }
-    default:
-      g.add(new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.015, 6, 20), m(0xffb3c8)));
-  }
-  return g;
+// Copie un modèle en autant d'exemplaires que de matrices, une InstancedMesh par pièce.
+function instanced(proto: THREE.Object3D, mats: THREE.Matrix4[]): THREE.InstancedMesh[] {
+  const root = proto.clone(true);
+  root.position.set(0, 0, 0);
+  root.updateMatrixWorld(true);
+  const out: THREE.InstancedMesh[] = [];
+  const m = new THREE.Matrix4();
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const im = new THREE.InstancedMesh(mesh.geometry, mesh.material, mats.length);
+    im.name = o.name;
+    im.userData.shared = true;
+    mats.forEach((M, i) => im.setMatrixAt(i, m.multiplyMatrices(M, mesh.matrixWorld)));
+    im.castShadow = true;
+    out.push(im);
+  });
+  return out;
 }
+
+// Mobilier par étage : le premier sert le plus souvent.
+const PROPS = [
+  ['Brancard', 'Fauteuil', 'Chaises', 'Brancard'],
+  ['Lit', 'Chaises', 'Fauteuil'],
+  ['Brancard', 'Fauteuil', 'Lit'],
+  ['Chariot', 'Lit', 'Fauteuil'],
+  ['Chariot', 'Fauteuil', 'Brancard'],
+];
+const LONG = new Set(['Brancard', 'Lit']);
 
 export class World {
   renderer: THREE.WebGLRenderer;
@@ -324,12 +224,15 @@ export class World {
   hemi: THREE.HemisphereLight;
   level = new THREE.Group();
   creatures: Creature[] = [];
-  phantom: Creature;
-  crumbMesh?: THREE.InstancedMesh;
+  phantom!: Creature;
   crumbIndex = new Map<number, number>();
   flares = new Map<number, { mesh: THREE.Object3D; light: THREE.PointLight }>();
   lamps?: THREE.InstancedMesh;
   lampMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xdff2ff, emissiveIntensity: 1 });
+  lib = new Map<string, THREE.Object3D>();
+  tex = new Map<string, THREE.Texture>();
+  crumbMeshes: THREE.InstancedMesh[] = [];
+  pillMat?: THREE.MeshStandardMaterial;
   windowMat?: THREE.MeshStandardMaterial;
   bonus?: THREE.Group;
   sheets: THREE.Mesh[] = [];
@@ -338,7 +241,17 @@ export class World {
   fog = new THREE.FogExp2(0x000000, 0.1);
   power = 1;
   lightning = 0;
+  composer: EffectComposer;
+  bloom: UnrealBloomPass;
+  horror: ShaderPass;
+  beam: THREE.Mesh;
+  dust: THREE.Points;
+  sparks = new Sparks();
+  heldFlare = new THREE.Group();
+  radarObj = new THREE.Group();
+  lampPos: THREE.Vector3[] = [];
   private dummy = new THREE.Object3D();
+  private tmp = new THREE.Vector3();
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -352,7 +265,7 @@ export class World {
     this.scene.fog = this.fog;
     this.scene.background = new THREE.Color(0x000000);
 
-    this.flashlight = new THREE.SpotLight(0xfff0d0, 60, 22, 0.42, 0.55, 2);
+    this.flashlight = new THREE.SpotLight(0xfff0d0, 30, 22, 0.42, 0.55, 2);
     this.flashlight.position.set(0.18, -0.15, 0);
     this.flashlight.castShadow = true;
     this.flashlight.shadow.mapSize.set(1024, 1024);
@@ -365,19 +278,10 @@ export class World {
     this.near = new THREE.PointLight(0xc8d0ff, 0.8, 5, 2);
     this.camera.add(this.near);
     this.flareLight = new THREE.PointLight(0xff4a14, 0, 16, 1.6);
-    this.flareLight.position.set(-0.3, -0.3, -0.3);
+    this.flareLight.position.set(-0.2, 0.1, -1.0);
     this.camera.add(this.flareLight);
     this.hemi = new THREE.HemisphereLight(0xcfe0ff, 0x8a8172, 0.1);
     this.scene.add(this.hemi);
-
-    for (let i = 0; i < 4; i++) {
-      const c = makeCreature(i);
-      this.creatures.push(c);
-      this.scene.add(c.group);
-    }
-    this.phantom = makeCreature(-1, 0xf2f2f2);
-    this.phantom.group.visible = false;
-    this.scene.add(this.phantom.group);
 
     this.faceMat = new THREE.MeshBasicMaterial({ map: faceTexture(), transparent: true, depthTest: false, fog: false });
     this.face = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.faceMat);
@@ -385,10 +289,131 @@ export class World {
     this.face.renderOrder = 10;
     this.face.visible = false;
     this.camera.add(this.face);
+
+    // faisceau, poussière, étincelles
+    this.beam = makeBeam();
+    this.beam.position.set(0.18, -0.15, 0);
+    this.beam.rotation.set(0.02, 0.03, 0);
+    this.camera.add(this.beam);
+    this.dust = makeDust();
+    this.scene.add(this.dust, this.sparks.points);
+
+    this.heldFlare.visible = false;
+    this.radarObj.visible = false;
+    this.camera.add(this.heldFlare);
+    this.scene.add(this.radarObj);
+
+    // post-traitement
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.55, 0.4, 0.85);
+    this.composer.addPass(this.bloom);
+    this.composer.addPass(new OutputPass());
+    this.horror = new ShaderPass(HorrorShader);
+    this.composer.addPass(this.horror);
+  }
+
+  // Charge les modèles faits dans Blender, puis crée les ennemis, la fusée en main et le talkie.
+  async load() {
+    const loader = new THREE.TextureLoader();
+    await Promise.all(
+      Object.entries(TEX_URLS).map(async ([path, url]) => {
+        const t = await loader.loadAsync(url);
+        const name = path.split('/').pop()!.replace('.jpg', '');
+        t.colorSpace = name.endsWith('_c') ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.anisotropy = 8;
+        this.tex.set(name, t);
+      }),
+    );
+    const gltf = await new GLTFLoader().loadAsync(modelsUrl);
+    for (const o of [...gltf.scene.children]) this.lib.set(o.name, o);
+    // les émissions de Blender sont fortes pour son rendu ; ici le halo s'en charge
+    gltf.scene.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+      if (m?.name === 'Flamme') m.emissiveIntensity = 2.2;
+      if (m?.name === 'Neon') m.emissiveIntensity = 3;
+    });
+    for (let i = 0; i < 4; i++) {
+      const c = makeCreature(this.lib, i);
+      this.creatures.push(c);
+      this.scene.add(c.group);
+    }
+    this.phantom = makeCreature(this.lib, -1, 0xf2f2f2);
+    this.phantom.group.visible = false;
+    this.scene.add(this.phantom.group);
+
+    const held = this.lib.get('Fusee')!.clone(true);
+    held.position.set(0, 0, 0);
+    held.rotation.set(0, 0, Math.PI / 2 - 0.3);
+    held.scale.setScalar(0.75);
+    this.heldFlare.add(held);
+    this.heldFlare.position.set(-0.24, -0.26, -0.45);
+    this.heldFlare.rotation.set(-0.45, 0.2, 0.2);
+    const fire = held.getObjectByName('Fu_bout')!;
+    fire.name = 'fire';
+    // la fusée en main : matériaux à elle, assez sombres pour ne pas éblouir de si près
+    held.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const m = (mesh.material as THREE.MeshStandardMaterial).clone();
+      if (o === fire) m.emissiveIntensity = 1.2;
+      else m.color.multiplyScalar(0.35);
+      mesh.material = m;
+    });
+
+    const tk = this.lib.get('Talkie')!.clone(true);
+    tk.position.set(0, 0, 0);
+    tk.scale.setScalar(1.6);
+    this.radarObj.add(tk);
+    const led = tk.getObjectByName('Talkie_led')!;
+    led.name = 'led';
+    const glow = new THREE.PointLight(0x4fb0ff, 2, 4, 2);
+    glow.position.y = 0.45;
+    glow.name = 'glow';
+    this.radarObj.add(glow);
+    this.radarObj.traverse((o) => (o.castShadow = true));
+  }
+
+  private place(name: string, x: number, y: number, z: number, rotY: number, scale = 1) {
+    const o = this.lib.get(name)!.clone(true);
+    o.position.set(x, y, z);
+    o.rotation.set(0, rotY, 0);
+    o.scale.setScalar(scale);
+    o.traverse((m) => {
+      m.castShadow = (m as THREE.Mesh).isMesh;
+      m.userData.shared = true;
+    });
+    this.level.add(o);
+    return o;
+  }
+
+  // Réglages du post-traitement, pilotés par la peur.
+  setFx(o: { aberration: number; grain: number; warp: number; tintAmount: number; tint?: THREE.ColorRepresentation; time: number }) {
+    const u = this.horror.uniforms;
+    u.aberration.value = o.aberration;
+    u.grain.value = o.grain;
+    u.warp.value = o.warp;
+    u.tintAmount.value = o.tintAmount;
+    if (o.tint !== undefined) (u.tint.value as THREE.Color).set(o.tint);
+    u.time.value = o.time;
+  }
+
+  // Le courant saute : des étincelles tombent des néons proches.
+  sparkLamps(x: number, z: number) {
+    const near = this.lampPos.filter((p) => Math.hypot(p.x - x, p.z - z) < 9);
+    for (const p of near.slice(0, 4)) this.sparks.burst(p, 18, new THREE.Color(2.5, 2.8, 3.5), { speed: 1.2, up: -0.2, life: 1.1, gravity: 9 });
+  }
+
+  burstAt(x: number, y: number, z: number, count: number, color: THREE.ColorRepresentation, o?: Parameters<Sparks['burst']>[3]) {
+    this.sparks.burst(this.tmp.set(x, y, z), count, new THREE.Color(color).multiplyScalar(1.6), o);
   }
 
   resize(w: number, h: number) {
     this.renderer.setSize(w, h, false);
+    this.composer.setSize(w, h);
+    this.bloom.resolution.set(w / 2, h / 2);
+    (this.dust.material as THREE.ShaderMaterial).uniforms.px.value = this.renderer.getPixelRatio() * (h / 700);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -398,14 +423,11 @@ export class World {
       this.level.remove(o);
       o.traverse((m) => {
         const mesh = m as THREE.Mesh;
-        if (mesh.isMesh) {
+        // les modèles et les textures de Blender servent d'un étage à l'autre : on ne libère que le reste
+        if (mesh.isMesh && !mesh.userData.shared) {
           mesh.geometry.dispose();
           const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          for (const mt of mats) {
-            const map = (mt as THREE.MeshStandardMaterial).map;
-            if (map && mt !== this.faceMat) map.dispose();
-            if (mt !== this.lampMat) mt.dispose();
-          }
+          for (const mt of mats) mt.dispose();
         }
       });
     }
@@ -434,7 +456,13 @@ export class World {
         else walls.push({ x, y });
       }
     const box = new THREE.BoxGeometry(TILE, H, TILE);
-    const wallMat = new THREE.MeshStandardMaterial({ map: wallTexture(theme), roughness: 0.85 });
+    const tn = ((game.level - 1) % THEMES.length) + 1;
+    const wallMat = new THREE.MeshStandardMaterial({
+      map: this.tex.get(`mur${tn}_c`),
+      normalMap: this.tex.get(`mur${tn}_n`),
+      normalScale: new THREE.Vector2(1.4, 1.4),
+      roughness: theme.pattern === 'tiles' ? 0.35 : 0.85,
+    });
     const wallMesh = new THREE.InstancedMesh(box, wallMat, walls.length);
     walls.forEach((p, i) => {
       this.dummy.position.set((p.x + 0.5) * TILE, H / 2, (p.y + 0.5) * TILE);
@@ -457,20 +485,24 @@ export class World {
     // tunnel : le couloir continue dans le noir de l'autre côté
     const W = g.w * TILE;
     const D = g.h * TILE;
-    const ft = floorTexture(theme);
-    ft.repeat.set(g.w / 2, g.h / 2);
+    const fc = this.tex.get(`sol${tn}_c`)!;
+    const fn = this.tex.get(`sol${tn}_n`)!;
+    for (const t of [fc, fn]) t.repeat.set(g.w + 8, g.h);
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(W + 8 * TILE, D),
-      new THREE.MeshStandardMaterial({ map: ft, roughness: theme.pattern === 'tiles' ? 0.25 : 0.7, metalness: 0.05 }),
+      new THREE.MeshStandardMaterial({ map: fc, normalMap: fn, roughness: theme.pattern === 'tiles' ? 0.2 : 0.55, metalness: 0.05 }),
     );
-    (floor.material as THREE.MeshStandardMaterial).map!.repeat.set((g.w + 8) / 2, g.h / 2);
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(W / 2, 0, D / 2);
     floor.receiveShadow = true;
     this.level.add(floor);
-    const ct = ceilingTexture(theme);
-    ct.repeat.set(g.w + 8, g.h);
-    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W + 8 * TILE, D), new THREE.MeshStandardMaterial({ map: ct, roughness: 0.95 }));
+    const cc = this.tex.get('plafond_c')!;
+    const cn = this.tex.get('plafond_n')!;
+    for (const t of [cc, cn]) t.repeat.set(g.w + 8, g.h);
+    const ceil = new THREE.Mesh(
+      new THREE.PlaneGeometry(W + 8 * TILE, D),
+      new THREE.MeshStandardMaterial({ map: cc, normalMap: cn, color: new THREE.Color(theme.ceiling).multiplyScalar(1.6), roughness: 0.95 }),
+    );
     ceil.rotation.x = Math.PI / 2;
     ceil.position.set(W / 2, H, D / 2);
     this.level.add(ceil);
@@ -491,87 +523,106 @@ export class World {
     const lampsAt: { x: number; y: number }[] = [];
     for (let y = 0; y < g.h; y++)
       for (let x = 0; x < g.w; x++) if (game.open(x, y) && (x * 7 + y * 3) % 5 === 0) lampsAt.push({ x, y });
-    this.lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(1.2, 0.05, 0.25), this.lampMat, lampsAt.length);
-    lampsAt.forEach((p, i) => {
+    const lampMs = lampsAt.map((p) => {
       this.dummy.position.set((p.x + 0.5) * TILE, H - 0.03, (p.y + 0.5) * TILE);
       this.dummy.rotation.y = (p.x + p.y) % 2 ? Math.PI / 2 : 0;
       this.dummy.updateMatrix();
-      this.lamps!.setMatrixAt(i, this.dummy.matrix);
+      return this.dummy.matrix.clone();
     });
     this.dummy.rotation.set(0, 0, 0);
-    this.level.add(this.lamps);
+    this.lampPos = lampsAt.map((p) => new THREE.Vector3((p.x + 0.5) * TILE, H - 0.1, (p.y + 0.5) * TILE));
+    for (const im of instanced(this.lib.get('Neon')!, lampMs)) {
+      im.castShadow = false;
+      if (im.name.startsWith('Neon_tube')) this.lampMat = im.material as THREE.MeshStandardMaterial;
+      this.level.add(im);
+    }
 
     // gélules
     const crumbs: number[] = [];
     game.crumbs.forEach((c, i) => c === 1 && crumbs.push(i));
-    const pill = new THREE.CapsuleGeometry(0.07, 0.18, 3, 8);
-    pill.rotateZ(Math.PI / 2);
-    this.crumbMesh = new THREE.InstancedMesh(
-      pill,
-      new THREE.MeshStandardMaterial({ color: 0xff8a2a, emissive: 0xff6a10, emissiveIntensity: 0.55, roughness: 0.35 }),
-      crumbs.length,
-    );
-    crumbs.forEach((ci, i) => {
+    const pillMs = crumbs.map((ci, i) => {
       const x = ci % g.w;
       const y = (ci - x) / g.w;
-      this.dummy.position.set((x + 0.5) * TILE, 0.09, (y + 0.5) * TILE);
-      this.dummy.rotation.y = ((x * 13 + y * 7) % 10) / 3;
+      this.dummy.position.set((x + 0.5) * TILE, 0.07, (y + 0.5) * TILE);
+      this.dummy.rotation.set(0, ((x * 13 + y * 7) % 10) / 3, 0);
       this.dummy.updateMatrix();
-      this.crumbMesh!.setMatrixAt(i, this.dummy.matrix);
       this.crumbIndex.set(ci, i);
+      return this.dummy.matrix.clone();
     });
     this.dummy.rotation.set(0, 0, 0);
-    this.level.add(this.crumbMesh);
+    this.crumbMeshes = instanced(this.lib.get('Gelule')!, pillMs);
+    for (const im of this.crumbMeshes) {
+      im.castShadow = false;
+      const mt = im.material as THREE.MeshStandardMaterial;
+      if (mt.emissiveIntensity > 0 && mt.emissive.r > 0) this.pillMat = mt;
+      this.level.add(im);
+    }
 
     // fusées de détresse
     game.crumbs.forEach((c, i) => {
       if (c !== 2) return;
       const x = i % g.w;
       const y = (i - x) / g.w;
-      const grp = new THREE.Group();
-      const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.4, 8), new THREE.MeshStandardMaterial({ color: 0xc81e12, roughness: 0.6 }));
-      stick.rotation.z = Math.PI / 2;
-      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffb070 }));
-      tip.position.x = 0.22;
-      grp.add(stick, tip);
-      grp.position.set((x + 0.5) * TILE, 0.06, (y + 0.5) * TILE);
-      grp.rotation.y = x < g.w / 2 ? 0.6 : 2.5;
+      const grp = this.place('Fusee', (x + 0.5) * TILE, 0.04, (y + 0.5) * TILE, x < g.w / 2 ? 0.6 : 2.5, 1.2);
       const light = new THREE.PointLight(0xff3a10, 3, 7, 2);
       light.position.set((x + 0.5) * TILE, 0.4, (y + 0.5) * TILE);
-      this.level.add(grp, light);
+      this.level.add(light);
       this.flares.set(i, { mesh: grp, light });
     });
 
     // porte de la morgue et panneaux
-    const door = new THREE.Mesh(
-      new THREE.BoxGeometry(TILE * 0.98, H * 0.8, 0.12),
-      new THREE.MeshStandardMaterial({ color: 0x6f7476, metalness: 0.5, roughness: 0.5 }),
-    );
-    door.position.set((g.door.x + 0.5) * TILE, H * 0.4, (g.door.y + 0.5) * TILE);
+    this.place('PorteMorgue', (g.door.x + 0.5) * TILE, 0, (g.door.y + 0.5) * TILE, 0);
     const morgue = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.32), new THREE.MeshBasicMaterial({ map: textSign('MORGUE', '#d8d2c4', '#1b1b1b') }));
     morgue.position.set((g.door.x + 0.5) * TILE, H * 0.88, (g.door.y + 0.5) * TILE - 0.08);
     morgue.rotation.y = Math.PI;
-    this.level.add(door, morgue);
+    this.level.add(morgue);
     for (const x of [0.5, g.w - 0.5]) {
-      const s = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.25, 0.08), [
-        ...Array(4).fill(new THREE.MeshBasicMaterial({ color: 0x441108 })),
-        new THREE.MeshBasicMaterial({ map: textSign('SORTIE', '#ff5a1e', '#1a0603') }),
-        new THREE.MeshBasicMaterial({ map: textSign('SORTIE', '#ff5a1e', '#1a0603') }),
-      ]);
-      s.position.set(x * TILE, H - 0.3, (g.tunnelRow + 0.5) * TILE);
-      s.rotation.y = Math.PI / 2;
-      this.level.add(s);
+      const s = this.place('Sortie', x * TILE, H - 0.3, (g.tunnelRow + 0.5) * TILE, Math.PI / 2, 1.3);
+      for (const side of [-1, 1]) {
+        const t = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.17), new THREE.MeshBasicMaterial({ map: textSign('SORTIE', '#ff7a3e', '#2a0603'), color: new THREE.Color(2.2, 2.2, 2.2) }));
+        t.position.set(0, 0, side * 0.056);
+        t.rotation.y = side < 0 ? Math.PI : 0;
+        s.add(t);
+      }
     }
 
-    // draps de la buanderie, panneaux lumineux de radiologie
+    // mobilier, contre les murs des couloirs droits
+    const kinds = PROPS[(game.level - 1) % PROPS.length];
+    const free = (x: number, y: number) => game.open(x, y) && '. o'.includes(game.cell(x, y)) && y !== g.tunnelRow;
+    let n = 0;
+    for (let y = 1; y < g.h - 1; y++)
+      for (let x = 1; x < g.w - 1; x++) {
+        if (!free(x, y)) continue;
+        if (Math.abs(x - g.player.x) + Math.abs(y - g.player.y) < 2) continue;
+        if (x >= 7 && x <= 13 && y >= 7 && y <= 11) continue; // autour de la morgue
+        const horiz = game.open(x - 1, y) && game.open(x + 1, y) && !game.open(x, y - 1) && !game.open(x, y + 1);
+        const vert = game.open(x, y - 1) && game.open(x, y + 1) && !game.open(x - 1, y) && !game.open(x + 1, y);
+        if (!horiz && !vert) continue;
+        const hsh = ((x * 73856093) ^ (y * 19349663) ^ (game.level * 83492791)) >>> 0;
+        if (hsh % 100 >= 16) continue;
+        const kind = kinds[n++ % kinds.length];
+        const side = hsh & 1 ? 1 : -1;
+        const off = LONG.has(kind) ? 0.3 : 0.33;
+        const wx = horiz ? 0 : side;
+        const wz = horiz ? side : 0;
+        const rot = Math.atan2(-wx, -wz) + (LONG.has(kind) ? Math.PI / 2 : 0) + (((hsh >> 4) % 20) - 10) / 60;
+        this.place(kind, (x + 0.5 + wx * off) * TILE, 0, (y + 0.5 + wz * off) * TILE, rot);
+      }
+    if (game.level === 1) this.place('Chariot', (g.player.x + 0.5 + 1.6) * TILE, 0, (g.player.y + 0.5 + 0.25) * TILE, 0.4);
+
+    // draps de la buanderie    // draps de la buanderie, panneaux lumineux de radiologie
     if (theme.pattern === 'tiles' || theme.pattern === 'concrete') {
       for (let y = 0; y < g.h; y++)
         for (let x = 0; x < g.w; x++) {
           if (!game.open(x, y) || (x * 11 + y * 5) % 9 !== 0) continue;
           if (theme.pattern === 'tiles') {
+            const geo = new THREE.PlaneGeometry(1.4, 1.8, 8, 10);
+            const pa = geo.attributes.position;
+            for (let k = 0; k < pa.count; k++) pa.setZ(k, Math.sin(pa.getX(k) * 5 + pa.getY(k) * 1.3) * 0.06 * (0.9 - pa.getY(k) / 1.8));
+            geo.computeVertexNormals();
             const sheet = new THREE.Mesh(
-              new THREE.PlaneGeometry(1.4, 1.8, 4, 6),
-              new THREE.MeshStandardMaterial({ color: 0xd9d6cc, side: THREE.DoubleSide, roughness: 1, transparent: true, opacity: 0.92 }),
+              geo,
+              new THREE.MeshStandardMaterial({ color: 0x8c887c, side: THREE.DoubleSide, roughness: 1, transparent: true, opacity: 0.9 }),
             );
             sheet.position.set((x + 0.5) * TILE, H - 0.95, (y + 0.5) * TILE);
             sheet.rotation.y = (x + y) % 2 ? Math.PI / 2 : 0;
@@ -598,7 +649,14 @@ export class World {
         }
     }
 
-    this.bonus = makeBonus(game.level);
+    this.bonus = new THREE.Group();
+    const bo = this.lib.get('Bonus' + Math.min(game.level, 5))!.clone(true);
+    bo.position.set(0, 0, 0);
+    bo.scale.setScalar(2.2);
+    this.bonus.add(bo);
+    const bl = new THREE.PointLight(0xfff0d0, 1.5, 3, 2);
+    bl.position.y = 0.4;
+    this.bonus.add(bl);
     this.bonus.position.set((g.player.x + 0.5) * TILE, 0.7, (g.player.y + 0.5) * TILE);
     this.bonus.visible = false;
     this.level.add(this.bonus);
@@ -606,11 +664,13 @@ export class World {
 
   eatCrumb(index: number) {
     const i = this.crumbIndex.get(index);
-    if (i !== undefined && this.crumbMesh) {
+    if (i !== undefined) {
       this.dummy.position.set(0, -10, 0);
       this.dummy.updateMatrix();
-      this.crumbMesh.setMatrixAt(i, this.dummy.matrix);
-      this.crumbMesh.instanceMatrix.needsUpdate = true;
+      for (const im of this.crumbMeshes) {
+        im.setMatrixAt(i, this.dummy.matrix);
+        im.instanceMatrix.needsUpdate = true;
+      }
     }
     const f = this.flares.get(index);
     if (f) {
@@ -625,20 +685,17 @@ export class World {
     const p = game.player;
     // lumières
     const lamp = this.power * (opts.flicker > 0 && Math.random() < opts.flicker ? 0.15 : 1);
-    this.lampMat.emissiveIntensity = lamp * 1.4;
+    this.lampMat.emissiveIntensity = lamp * 3;
     this.hemi.intensity = 0.04 + lamp * 1.1 + this.lightning * 1.5;
     this.fog.density = 0.11 - this.power * 0.045;
     if (this.windowMat) this.windowMat.emissiveIntensity = 0.03 + this.lightning * 2.5;
     const flick = opts.flicker > 0 && Math.random() < opts.flicker * 0.7 ? 0.1 : 1;
-    this.flashlight.intensity = 60 * flick;
+    this.flashlight.intensity = 30 * flick;
     const fr = opts.frightLeft;
     this.flareLight.intensity = fr > 0 ? (fr < 3 ? (Math.random() < 0.4 ? 1.5 : 7) : 6 + Math.random() * 3) : 0;
     for (const f of this.flares.values()) f.light.intensity = 2 + Math.random() * 2.5;
 
-    if (this.crumbMesh) {
-      const m = this.crumbMesh.material as THREE.MeshStandardMaterial;
-      m.emissiveIntensity = 0.45 + Math.sin(time * 2) * 0.12;
-    }
+    if (this.pillMat) this.pillMat.emissiveIntensity = 0.9 + Math.sin(time * 2) * 0.25;
     for (const s of this.sheets) s.rotation.z = Math.sin(time * 0.7 + s.position.x) * 0.06;
     for (const o of this.level.children)
       if (o.name === 'lightbox') ((o as THREE.Mesh).material as THREE.MeshStandardMaterial).emissiveIntensity = Math.random() < 0.03 ? 0.05 : 0.6;
@@ -662,36 +719,72 @@ export class World {
       dy = Math.atan2(Math.sin(dy), Math.cos(dy));
       c.group.rotation.y += dy * Math.min(1, dt * 10);
       const eyesOnly = gh.mode === 'eyes';
-      c.body.visible = !eyesOnly;
+      // en yeux seuls : on cache tout le reste du corps
+      c.body.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) o.visible = !eyesOnly || o.name.startsWith('Oeil');
+      });
       const t = time + c.phase;
       if (gh.frightened) {
         const blink = fr < 3 && Math.floor(time * 6) % 2 === 0;
-        c.skin.color.setHex(blink ? 0x0c0b0c : 0xd6d0c2);
-        c.skin.emissive.setHex(blink ? 0x000000 : 0x2a2620);
-        c.group.scale.setScalar(c.baseScale * 0.82);
+        for (const k of c.mats) {
+          k.m.color.copy(blink ? k.color : PALE);
+          k.m.emissive.copy(blink ? k.emissive : PALE_GLOW);
+        }
+        c.group.scale.setScalar(c.baseScale * 0.85);
         c.body.position.x = (Math.random() - 0.5) * 0.06;
-        c.body.rotation.x = 0.7;
+        c.body.rotation.x = 0.35;
       } else {
-        c.skin.color.setHex(0x0c0b0c);
-        c.skin.emissive.setHex(0x000000);
+        for (const k of c.mats) {
+          k.m.color.copy(k.color);
+          k.m.emissive.copy(k.emissive);
+        }
         c.group.scale.setScalar(c.baseScale);
         c.body.position.x = 0;
-        c.body.rotation.x = c.lean + Math.sin(t * 3) * 0.05;
-        c.body.rotation.z = Math.sin(t * 1.7) * 0.06;
+        c.body.rotation.x = Math.sin(t * 3) * 0.04;
+        c.body.rotation.z = Math.sin(t * 1.7) * 0.05;
       }
       if (gh.mode === 'house') {
         c.group.position.y = Math.sin(t * 2) * 0.05;
         c.group.rotation.y = 0;
       } else c.group.position.y = eyesOnly ? 0.2 * Math.sin(t * 8) : 0;
-      const led = c.body.getObjectByName('led');
-      if (led) led.visible = Math.floor(time * (game.chase ? 2.2 : 1.1)) % 2 === 0;
+      if (c.screen) c.screen.emissiveIntensity = Math.floor(time * (game.chase ? 2.2 : 1.1)) % 2 === 0 ? 3 : 1;
     });
 
     // caméra
     this.camera.position.set(p.x * TILE, EYE, p.y * TILE);
+
+    // faisceau et poussière : bien visibles dans le noir, presque rien sous les néons
+    const beamI = (this.flashlight.intensity / 30) * (1 - this.power * 0.7);
+    (this.beam.material as THREE.ShaderMaterial).uniforms.intensity.value = beamI;
+    const du = (this.dust.material as THREE.ShaderMaterial).uniforms;
+    du.cam.value.copy(this.camera.position);
+    du.time.value = time;
+    du.intensity.value = beamI;
+
+    // fusée en main, braises
+    this.heldFlare.visible = fr > 0;
+    if (fr > 0) {
+      const fire = this.heldFlare.getObjectByName('fire')!;
+      fire.scale.setScalar(0.9 + Math.random() * 0.5);
+      if (Math.random() < 0.35) {
+        fire.getWorldPosition(this.tmp);
+        this.sparks.burst(this.tmp, 1, new THREE.Color(1.2, 0.4, 0.1), { speed: 0.5, up: 0.3, life: 0.6, gravity: 4, spread: 0.02 });
+      }
+    }
+    this.sparks.update(dt);
+
+    // talkie
+    this.radarObj.visible = game.radar.active;
+    if (game.radar.active) {
+      this.radarObj.position.set((game.radar.x + 0.5) * TILE, 0.55 + Math.sin(time * 2) * 0.04, (game.radar.y + 0.5) * TILE);
+      this.radarObj.rotation.y = time * 0.8;
+      const on = Math.floor(time * 3) % 2 === 0;
+      this.radarObj.getObjectByName('led')!.visible = on;
+      (this.radarObj.getObjectByName('glow') as THREE.PointLight).intensity = on ? 3 : 0.8;
+    }
   }
 
   render() {
-    this.renderer.render(this.scene, this.camera);
+    this.composer.render();
   }
 }
