@@ -11,29 +11,65 @@ import { HorrorShader, makeBeam, makeDust, Sparks } from './fx.ts';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import modelsUrl from './assets/modeles.glb?url';
 // textures cuites dans Blender (tools/blender/textures.py)
-const TEX_URLS = import.meta.glob('./assets/tex/*.jpg', { eager: true, query: '?url', import: 'default' }) as Record<string, string>;
+// textures photo d'ambientCG (CC0), préparées par tools/blender/pbr.py
+const TEX_URLS = import.meta.glob('./assets/pbr/*.jpg', { eager: true, query: '?url', import: 'default' }) as Record<string, string>;
+import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 
 const H = 3; // hauteur sous plafond
 const EYE = 1.6;
 
-interface Theme {
-  wallLow: string;
-  wallHigh: string;
-  stripe: string;
-  floorA: string;
-  floorB: string;
-  ceiling: string;
+// L'allure de chaque étage : matériaux photo teintés, lambris et main courante d'hôpital.
+interface Look {
+  wall: string;
+  wallTint: number;
+  wallRep: [number, number];
+  wallRough?: number;
+  panel?: number; // lambris bas
+  rail?: boolean; // main courante
+  floor: string;
+  floorTint: number;
+  floorRep: number;
+  floorRough?: number;
+  ceil: string;
+  ceilTint: number;
   fog: number;
-  pattern: 'paint' | 'tiles' | 'bricks' | 'concrete';
+  sheets?: boolean;
+  lightboxes?: boolean;
 }
-
-const THEMES: Theme[] = [
-  { wallLow: '#4f6b5c', wallHigh: '#b9b8a6', stripe: '#7a2f22', floorA: '#6d7469', floorB: '#585e55', ceiling: '#8e8d83', fog: 0x06080a, pattern: 'paint' },
-  { wallLow: '#7d6a3a', wallHigh: '#c3b78c', stripe: '#2f5d7c', floorA: '#3f5f78', floorB: '#33506a', ceiling: '#9a967f', fog: 0x07080c, pattern: 'paint' },
-  { wallLow: '#4b4d4f', wallHigh: '#6e7073', stripe: '#1d1f21', floorA: '#3b3c3a', floorB: '#323331', ceiling: '#5b5c5c', fog: 0x040506, pattern: 'concrete' },
-  { wallLow: '#9fa8a6', wallHigh: '#c6ccc8', stripe: '#5b7f86', floorA: '#4d5452', floorB: '#424846', ceiling: '#7f8581', fog: 0x05090a, pattern: 'tiles' },
-  { wallLow: '#5d3125', wallHigh: '#7a4433', stripe: '#2a1610', floorA: '#3d3a35', floorB: '#35322e', ceiling: '#3b3631', fog: 0x0a0503, pattern: 'bricks' },
+const LOOKS: Look[] = [
+  { wall: 'PaintedPlaster017', wallTint: 0xd4d8c8, wallRep: [1.2, 1.4], panel: 0x4d6b5b, rail: true, floor: 'Terrazzo005', floorTint: 0xb4b4ac, floorRep: 1, floorRough: 0.35, ceil: 'OfficeCeiling001', ceilTint: 0xb8b6ac, fog: 0x06080a },
+  { wall: 'PaintedPlaster017', wallTint: 0xe2d4a8, wallRep: [1.2, 1.4], panel: 0x3b5d7d, rail: true, floor: 'Tiles139', floorTint: 0xc2b8a6, floorRep: 1, floorRough: 0.45, ceil: 'OfficeCeiling001', ceilTint: 0xb8b2a0, fog: 0x07080c },
+  { wall: 'Concrete031', wallTint: 0x9aa198, wallRep: [1, 1.2], rail: true, floor: 'Concrete049', floorTint: 0x84847e, floorRep: 1, ceil: 'Concrete049', ceilTint: 0x5e5e5a, fog: 0x040506, lightboxes: true },
+  { wall: 'Tiles107', wallTint: 0xc4cbc7, wallRep: [1.25, 1.5], wallRough: 0.6, floor: 'Tiles040', floorTint: 0x96a09c, floorRep: 1.25, floorRough: 0.25, ceil: 'OfficeCeiling001', ceilTint: 0x8e908c, fog: 0x05090a, sheets: true },
+  { wall: 'Bricks105', wallTint: 0x93604a, wallRep: [1.25, 1.5], floor: 'Tiles140', floorTint: 0x8c8780, floorRep: 1, ceil: 'Concrete049', ceilTint: 0x45413c, fog: 0x0a0503 },
 ];
+
+// Motif d'une vraie lampe torche : un point chaud, un anneau plus sombre, un halo.
+function flashlightCookie() {
+  return canvasTex(256, 256, (c) => {
+    c.fillStyle = '#000';
+    c.fillRect(0, 0, 256, 256);
+    const g = c.createRadialGradient(128, 128, 0, 128, 128, 128);
+    g.addColorStop(0, '#ffffff');
+    g.addColorStop(0.18, '#f4f0e8');
+    g.addColorStop(0.34, '#cfcac0');
+    g.addColorStop(0.42, '#d6d1c7');
+    g.addColorStop(0.62, '#55524c');
+    g.addColorStop(0.86, '#1c1b19');
+    g.addColorStop(1, '#000000');
+    c.fillStyle = g;
+    c.fillRect(0, 0, 256, 256);
+    // poussière sur la vitre
+    for (let i = 0; i < 90; i++) {
+      c.fillStyle = `rgba(0,0,0,${Math.random() * 0.25})`;
+      c.beginPath();
+      c.arc(128 + (Math.random() - 0.5) * 140, 128 + (Math.random() - 0.5) * 140, Math.random() * 4, 0, Math.PI * 2);
+      c.fill();
+    }
+  });
+}
 
 function canvasTex(w: number, h: number, draw: (c: CanvasRenderingContext2D) => void, repeat = 1) {
   const cv = document.createElement('canvas');
@@ -145,6 +181,10 @@ export interface Creature {
   screen?: THREE.MeshStandardMaterial;
   baseScale: number;
   phase: number;
+  mixer: THREE.AnimationMixer;
+  walk?: THREE.AnimationAction;
+  idle?: THREE.AnimationAction;
+  last: THREE.Vector3;
 }
 
 // Les modèles viennent de Blender (tools/blender/modeles.py).
@@ -152,8 +192,10 @@ const CREATURE_MODELS = ['Creature_Roue', 'Creature_Bip', 'Creature_Echo', 'Crea
 const PALE = new THREE.Color(0xd6d0c2);
 const PALE_GLOW = new THREE.Color(0x2a2620);
 
-function makeCreature(lib: Map<string, THREE.Object3D>, id: number, eyeColor?: number): Creature {
-  const body = lib.get(CREATURE_MODELS[id < 0 ? 2 : id])!.clone(true);
+const CLIP_PREFIX = ['Roue', 'Bip', 'Echo', 'Toux'];
+function makeCreature(lib: Map<string, THREE.Object3D>, clips: THREE.AnimationClip[], id: number, eyeColor?: number): Creature {
+  // un clone qui garde son propre squelette (SkeletonUtils), sinon il resterait figé sur l'original
+  const body = cloneSkinned(lib.get(CREATURE_MODELS[id < 0 ? 2 : id])!);
   body.position.set(0, 0, 0);
   const group = new THREE.Group();
   group.add(body);
@@ -165,6 +207,7 @@ function makeCreature(lib: Map<string, THREE.Object3D>, id: number, eyeColor?: n
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh) return;
     mesh.castShadow = true;
+    mesh.frustumCulled = false;
     if (o.name.startsWith('Oeil')) {
       mesh.material = eyeMat;
       eyes.push(o);
@@ -181,7 +224,16 @@ function makeCreature(lib: Map<string, THREE.Object3D>, id: number, eyeColor?: n
   });
   const baseScale = id === 1 ? 1.05 : 1;
   group.scale.setScalar(baseScale);
-  return { group, body, mats, eyes, screen, baseScale, phase: Math.random() * 10 };
+  const mixer = new THREE.AnimationMixer(body);
+  const pre = CLIP_PREFIX[id < 0 ? 2 : id];
+  const clip = (n: string) => clips.find((c) => c.name === `${pre}_${n}`);
+  const walk = clip('Marche') && mixer.clipAction(clip('Marche')!);
+  const idle = clip('Attente') && mixer.clipAction(clip('Attente')!);
+  walk?.play();
+  idle?.play();
+  if (idle) idle.weight = 0;
+  mixer.update(Math.random() * 3);
+  return { group, body, mats, eyes, screen, baseScale, phase: Math.random() * 10, mixer, walk, idle, last: new THREE.Vector3() };
 }
 
 // Copie un modèle en autant d'exemplaires que de matrices, une InstancedMesh par pièce.
@@ -228,7 +280,13 @@ export class World {
   crumbIndex = new Map<number, number>();
   flares = new Map<number, { mesh: THREE.Object3D; light: THREE.PointLight }>();
   lamps?: THREE.InstancedMesh;
-  lampMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xdff2ff, emissiveIntensity: 1 });
+  tubeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.9, 0.96, 1).multiplyScalar(4), toneMapped: true });
+  tubes: THREE.InstancedMesh[] = [];
+  lampState: { kind: number; phase: number; b: number }[] = [];
+  lampRot: number[] = [];
+  areas: THREE.RectAreaLight[] = [];
+  gtao!: GTAOPass;
+  quality: 'ultra' | 'haute' | 'normale' = 'ultra';
   lib = new Map<string, THREE.Object3D>();
   tex = new Map<string, THREE.Texture>();
   crumbMeshes: THREE.InstancedMesh[] = [];
@@ -256,7 +314,8 @@ export class World {
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    RectAreaLightUniformsLib.init();
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.05, 80);
@@ -265,10 +324,11 @@ export class World {
     this.scene.fog = this.fog;
     this.scene.background = new THREE.Color(0x000000);
 
-    this.flashlight = new THREE.SpotLight(0xfff0d0, 30, 22, 0.42, 0.55, 2);
+    this.flashlight = new THREE.SpotLight(0xfff0d0, 45, 24, 0.5, 0.35, 2);
+    this.flashlight.map = flashlightCookie();
     this.flashlight.position.set(0.18, -0.15, 0);
     this.flashlight.castShadow = true;
-    this.flashlight.shadow.mapSize.set(1024, 1024);
+    this.flashlight.shadow.mapSize.set(2048, 2048);
     this.flashlight.shadow.camera.near = 0.2;
     this.flashlight.shadow.bias = -0.0005;
     const target = new THREE.Object3D();
@@ -282,6 +342,13 @@ export class World {
     this.camera.add(this.flareLight);
     this.hemi = new THREE.HemisphereLight(0xcfe0ff, 0x8a8172, 0.1);
     this.scene.add(this.hemi);
+    // les néons les plus proches éclairent pour de vrai (lumières de surface, comme un tube)
+    for (let i = 0; i < 6; i++) {
+      const a = new THREE.RectAreaLight(0xe6f0ff, 0, 1.15, 0.22);
+      a.rotation.x = -Math.PI / 2;
+      this.areas.push(a);
+      this.scene.add(a);
+    }
 
     this.faceMat = new THREE.MeshBasicMaterial({ map: faceTexture(), transparent: true, depthTest: false, fog: false });
     this.face = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.faceMat);
@@ -306,6 +373,11 @@ export class World {
     // post-traitement
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.gtao = new GTAOPass(this.scene, this.camera, 512, 512);
+    this.gtao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.5, thickness: 1.2, scale: 1.2, samples: 8 });
+    this.gtao.updatePdMaterial({ samples: 8, rings: 2, radius: 4 });
+    this.gtao.blendIntensity = 1;
+    this.composer.addPass(this.gtao);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.55, 0.4, 0.85);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
@@ -335,11 +407,13 @@ export class World {
       if (m?.name === 'Neon') m.emissiveIntensity = 3;
     });
     for (let i = 0; i < 4; i++) {
-      const c = makeCreature(this.lib, i);
+      const c = makeCreature(this.lib, gltf.animations, i);
       this.creatures.push(c);
       this.scene.add(c.group);
     }
-    this.phantom = makeCreature(this.lib, -1, 0xf2f2f2);
+    this.phantom = makeCreature(this.lib, gltf.animations, -1, 0xf2f2f2);
+    if (this.phantom.walk) this.phantom.walk.weight = 0;
+    if (this.phantom.idle) this.phantom.idle.weight = 1;
     this.phantom.group.visible = false;
     this.scene.add(this.phantom.group);
 
@@ -388,6 +462,32 @@ export class World {
     return o;
   }
 
+  // ultra : ombres de contact (coûteuses, la scène est rendue deux fois) ; haute : sans ; normale : image plus petite
+  setQuality(q: 'ultra' | 'haute' | 'normale') {
+    this.quality = q;
+    this.gtao.enabled = q === 'ultra';
+    this.renderer.setPixelRatio(q === 'ultra' ? Math.min(devicePixelRatio, 1.5) : q === 'haute' ? 1 : 0.8);
+    const s = q === 'normale' ? 1024 : 2048;
+    if (this.flashlight.shadow.mapSize.x !== s) {
+      this.flashlight.shadow.mapSize.set(s, s);
+      this.flashlight.shadow.map?.dispose();
+      this.flashlight.shadow.map = null;
+    }
+    this.resize(innerWidth, innerHeight);
+  }
+
+  // Un matériau photo (couleur, relief, rugosité et occlusion) répété rx × ry fois.
+  private pbr(name: string, rx: number, ry: number, tint: number, extra: THREE.MeshStandardMaterialParameters = {}) {
+    const t = (suffix: string) => {
+      const x = this.tex.get(`${name}_${suffix}`)!.clone();
+      x.repeat.set(rx, ry);
+      x.needsUpdate = true;
+      return x;
+    };
+    const orm = t('orm');
+    return new THREE.MeshStandardMaterial({ map: t('c'), normalMap: t('n'), roughnessMap: orm, aoMap: orm, color: tint, roughness: 1, metalness: 0, ...extra });
+  }
+
   // Réglages du post-traitement, pilotés par la peur.
   setFx(o: { aberration: number; grain: number; warp: number; tintAmount: number; tint?: THREE.ColorRepresentation; time: number }) {
     const u = this.horror.uniforms;
@@ -412,6 +512,7 @@ export class World {
   resize(w: number, h: number) {
     this.renderer.setSize(w, h, false);
     this.composer.setSize(w, h);
+    this.gtao?.setSize(w * this.renderer.getPixelRatio() * 0.5, h * this.renderer.getPixelRatio() * 0.5);
     this.bloom.resolution.set(w / 2, h / 2);
     (this.dust.material as THREE.ShaderMaterial).uniforms.px.value = this.renderer.getPixelRatio() * (h / 700);
     this.camera.aspect = w / h;
@@ -435,9 +536,9 @@ export class World {
     this.flares.clear();
     this.sheets = [];
     const g = game.grid;
-    const theme = THEMES[(game.level - 1) % THEMES.length];
-    this.fog.color.setHex(theme.fog);
-    this.scene.background = new THREE.Color(theme.fog);
+    const look = LOOKS[(game.level - 1) % LOOKS.length];
+    this.fog.color.setHex(look.fog);
+    this.scene.background = new THREE.Color(look.fog);
 
     const isWall = (x: number, y: number) => x < 0 || y < 0 || x >= g.w || y >= g.h || g.cells[y * g.w + x] === '#';
     const visible = (x: number, y: number) => {
@@ -456,13 +557,7 @@ export class World {
         else walls.push({ x, y });
       }
     const box = new THREE.BoxGeometry(TILE, H, TILE);
-    const tn = ((game.level - 1) % THEMES.length) + 1;
-    const wallMat = new THREE.MeshStandardMaterial({
-      map: this.tex.get(`mur${tn}_c`),
-      normalMap: this.tex.get(`mur${tn}_n`),
-      normalScale: new THREE.Vector2(1.4, 1.4),
-      roughness: theme.pattern === 'tiles' ? 0.35 : 0.85,
-    });
+    const wallMat = this.pbr(look.wall, look.wallRep[0], look.wallRep[1], look.wallTint, { roughness: look.wallRough ?? 1 });
     const wallMesh = new THREE.InstancedMesh(box, wallMat, walls.length);
     walls.forEach((p, i) => {
       this.dummy.position.set((p.x + 0.5) * TILE, H / 2, (p.y + 0.5) * TILE);
@@ -485,24 +580,16 @@ export class World {
     // tunnel : le couloir continue dans le noir de l'autre côté
     const W = g.w * TILE;
     const D = g.h * TILE;
-    const fc = this.tex.get(`sol${tn}_c`)!;
-    const fn = this.tex.get(`sol${tn}_n`)!;
-    for (const t of [fc, fn]) t.repeat.set(g.w + 8, g.h);
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(W + 8 * TILE, D),
-      new THREE.MeshStandardMaterial({ map: fc, normalMap: fn, roughness: theme.pattern === 'tiles' ? 0.2 : 0.55, metalness: 0.05 }),
+      this.pbr(look.floor, (g.w + 8) * look.floorRep, g.h * look.floorRep, look.floorTint, { roughness: look.floorRough ?? 1 }),
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(W / 2, 0, D / 2);
     floor.receiveShadow = true;
     this.level.add(floor);
-    const cc = this.tex.get('plafond_c')!;
-    const cn = this.tex.get('plafond_n')!;
-    for (const t of [cc, cn]) t.repeat.set(g.w + 8, g.h);
-    const ceil = new THREE.Mesh(
-      new THREE.PlaneGeometry(W + 8 * TILE, D),
-      new THREE.MeshStandardMaterial({ map: cc, normalMap: cn, color: new THREE.Color(theme.ceiling).multiplyScalar(1.6), roughness: 0.95 }),
-    );
+    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W + 8 * TILE, D), this.pbr(look.ceil, g.w + 8, g.h, look.ceilTint));
+    ceil.receiveShadow = true;
     ceil.rotation.x = Math.PI / 2;
     ceil.position.set(W / 2, H, D / 2);
     this.level.add(ceil);
@@ -519,6 +606,110 @@ export class World {
         }
     this.level.add(tunnelWalls);
 
+    // lambris, main courante, plinthe : sur chaque face de mur qui donne sur un couloir
+    const faces: THREE.Matrix4[] = [];
+    const faceInfo: { x: number; y: number; d: number; wall: string }[] = [];
+    for (let y = 0; y < g.h; y++)
+      for (let x = 0; x < g.w; x++) {
+        if (!game.open(x, y)) continue;
+        for (let d = 0; d < 4; d++) {
+          const nx = x + DX[d];
+          const ny = y + DY[d];
+          if (nx < 0 || nx >= g.w) continue; // issue de secours
+          const c = g.cells[ny * g.w + nx];
+          if (c !== '#' && c !== 'h') continue;
+          this.dummy.position.set((x + 0.5 + DX[d] * 0.5) * TILE, 0, (y + 0.5 + DY[d] * 0.5) * TILE);
+          this.dummy.rotation.set(0, Math.atan2(-DX[d], -DY[d]), 0); // +Z local vers le couloir
+          this.dummy.updateMatrix();
+          faces.push(this.dummy.matrix.clone());
+          faceInfo.push({ x, y, d, wall: `${nx},${ny}` });
+        }
+      }
+    this.dummy.rotation.set(0, 0, 0);
+    const trim = (geo: THREE.BufferGeometry, mat: THREE.Material, shadows = true) => {
+      const im = new THREE.InstancedMesh(geo, mat, faces.length);
+      faces.forEach((m, i) => im.setMatrixAt(i, m));
+      im.castShadow = shadows;
+      im.receiveShadow = true;
+      this.level.add(im);
+    };
+    if (look.panel !== undefined) {
+      const geo = new THREE.BoxGeometry(TILE + 0.02, 1.1, 0.025);
+      geo.translate(0, 0.55, 0.013);
+      trim(geo, this.pbr('PaintedPlaster017', 1.2, 0.5, look.panel, { roughness: 0.45 }), false);
+      const base = new THREE.BoxGeometry(TILE + 0.02, 0.12, 0.035);
+      base.translate(0, 0.06, 0.018);
+      trim(base, new THREE.MeshStandardMaterial({ color: 0x2b2b29, roughness: 0.6 }), false);
+    }
+    if (look.rail) {
+      const rail = new THREE.BoxGeometry(TILE + 0.02, 0.07, 0.05);
+      rail.translate(0, look.panel !== undefined ? 1.12 : 0.95, 0.06);
+      trim(rail, new THREE.MeshStandardMaterial({ color: 0xb9ad94, roughness: 0.35 }));
+      for (const sx of [-0.8, 0.8]) {
+        const bracket = new THREE.BoxGeometry(0.03, 0.04, 0.06);
+        bracket.translate(sx, look.panel !== undefined ? 1.1 : 0.93, 0.03);
+        trim(bracket, new THREE.MeshStandardMaterial({ color: 0x8c8c88, metalness: 0.8, roughness: 0.35 }), false);
+      }
+    }
+
+    // décor : portes de chambres, extincteurs, horloges... un objet au plus par pan de mur
+    const winSet = new Set(windows.map((p) => `${p.x},${p.y}`));
+    const lvl = game.level;
+    const decor: [string, number, number[]][] = [
+      ['PorteChambre', 10, [1, 2, 3]],
+      ['Extincteur', 3, [1, 2, 3, 4, 5]],
+      ['Radiateur', 3, [1, 2, 4]],
+      ['Distributeur', 3, [1, 2, 3]],
+      ['Panneau', 3, [1, 2, 3, 4, 5]],
+      ['Horloge', 2, [1, 2, 3]],
+      ['Poubelle', 2, [1, 2, 3, 4]],
+    ];
+    const SIGNS = ['SILENCE', 'SORTIE DE SECOURS', 'ACCÈS RÉSERVÉ', 'NE PAS ENCOMBRER', 'BLOC B', 'LINGERIE', 'SALLE D’ATTENTE'];
+    let room = 100 + lvl * 100;
+    faceInfo.forEach((f, i) => {
+      if (winSet.has(f.wall) || f.y === g.tunnelRow) return;
+      if (f.x >= 7 && f.x <= 13 && f.y >= 6 && f.y <= 11) return; // autour de la morgue
+      const h = ((f.x * 2654435761) ^ (f.y * 40503) ^ (f.d * 9176) ^ (lvl * 7919)) >>> 0;
+      let roll = h % 100;
+      for (const [name, pct, levels] of decor) {
+        if (roll >= pct) {
+          roll -= pct;
+          continue;
+        }
+        if (!levels.includes(lvl)) break;
+        const o = this.lib.get(name)!.clone(true);
+        o.matrix.copy(faces[i]);
+        o.matrix.decompose(o.position, o.quaternion, o.scale);
+        o.position.add(new THREE.Vector3(((h >> 8) % 7 - 3) * 0.1, 0, 0).applyQuaternion(o.quaternion));
+        o.traverse((m) => {
+          m.castShadow = (m as THREE.Mesh).isMesh;
+          m.receiveShadow = true;
+          m.userData.shared = true;
+        });
+        if (name === 'PorteChambre' || name === 'Panneau') {
+          const text = name === 'PorteChambre' ? String(room++) : SIGNS[(h >> 4) % SIGNS.length];
+          const plate = new THREE.Mesh(
+            new THREE.PlaneGeometry(name === 'PorteChambre' ? 0.17 : 0.66, name === 'PorteChambre' ? 0.09 : 0.17),
+            new THREE.MeshStandardMaterial({ map: textSign(text, '#1d2a3a', '#e9e6dc'), roughness: 0.6 }),
+          );
+          plate.position.set(0, name === 'PorteChambre' ? 2.28 : 1.85, name === 'PorteChambre' ? 0.027 : 0.021);
+          o.add(plate);
+        }
+        this.level.add(o);
+        break;
+      }
+    });
+    // grilles d'aération au plafond
+    for (let y = 0; y < g.h; y++)
+      for (let x = 0; x < g.w; x++) {
+        if (!game.open(x, y) || (x * 5 + y * 11) % 13 !== 0) continue;
+        const o = this.lib.get('Grille')!.clone(true);
+        o.position.set((x + 0.5) * TILE + 0.6, H - 0.01, (y + 0.5) * TILE);
+        o.rotation.x = -Math.PI / 2;
+        o.traverse((m) => (m.userData.shared = true));
+        this.level.add(o);
+      }
+
     // néons au plafond
     const lampsAt: { x: number; y: number }[] = [];
     for (let y = 0; y < g.h; y++)
@@ -531,9 +722,21 @@ export class World {
     });
     this.dummy.rotation.set(0, 0, 0);
     this.lampPos = lampsAt.map((p) => new THREE.Vector3((p.x + 0.5) * TILE, H - 0.1, (p.y + 0.5) * TILE));
+    this.lampRot = lampsAt.map((p) => ((p.x + p.y) % 2 ? Math.PI / 2 : 0));
+    // chaque néon a son caractère : la plupart tiennent, certains grésillent, quelques-uns sont morts
+    this.lampState = lampsAt.map((p) => {
+      const h = ((p.x * 92821) ^ (p.y * 68917) ^ (game.level * 1237)) >>> 0;
+      return { kind: h % 100 < 12 ? 2 : h % 100 < 28 ? 1 : 0, phase: (h % 1000) / 100, b: 1 };
+    });
+    this.tubes = [];
     for (const im of instanced(this.lib.get('Neon')!, lampMs)) {
       im.castShadow = false;
-      if (im.name.startsWith('Neon_tube')) this.lampMat = im.material as THREE.MeshStandardMaterial;
+      if (im.name.startsWith('Neon_tube')) {
+        im.material = this.tubeMat;
+        im.userData.shared = true;
+        lampsAt.forEach((_, i) => im.setColorAt(i, new THREE.Color(1, 1, 1)));
+        this.tubes.push(im);
+      }
       this.level.add(im);
     }
 
@@ -611,11 +814,11 @@ export class World {
     if (game.level === 1) this.place('Chariot', (g.player.x + 0.5 + 1.6) * TILE, 0, (g.player.y + 0.5 + 0.25) * TILE, 0.4);
 
     // draps de la buanderie    // draps de la buanderie, panneaux lumineux de radiologie
-    if (theme.pattern === 'tiles' || theme.pattern === 'concrete') {
+    if (look.sheets || look.lightboxes) {
       for (let y = 0; y < g.h; y++)
         for (let x = 0; x < g.w; x++) {
           if (!game.open(x, y) || (x * 11 + y * 5) % 9 !== 0) continue;
-          if (theme.pattern === 'tiles') {
+          if (look.sheets) {
             const geo = new THREE.PlaneGeometry(1.4, 1.8, 8, 10);
             const pa = geo.attributes.position;
             for (let k = 0; k < pa.count; k++) pa.setZ(k, Math.sin(pa.getX(k) * 5 + pa.getY(k) * 1.3) * 0.06 * (0.9 - pa.getY(k) / 1.8));
@@ -632,7 +835,7 @@ export class World {
           }
         }
     }
-    if (theme.pattern === 'concrete') {
+    if (look.lightboxes) {
       const boxes = new THREE.MeshStandardMaterial({ color: 0x111111, emissive: 0xcfe6ff, emissiveIntensity: 0.6 });
       for (let y = 1; y < g.h - 1; y++)
         for (let x = 1; x < g.w - 1; x++) {
@@ -685,12 +888,35 @@ export class World {
     const p = game.player;
     // lumières
     const lamp = this.power * (opts.flicker > 0 && Math.random() < opts.flicker ? 0.15 : 1);
-    this.lampMat.emissiveIntensity = lamp * 3;
-    this.hemi.intensity = 0.04 + lamp * 1.1 + this.lightning * 1.5;
+    // néons un par un
+    const lampFlick = opts.flicker > 0 && Math.random() < opts.flicker;
+    this.lampState.forEach((st, i) => {
+      let b = this.power;
+      if (st.kind === 2) b *= 0.03;
+      else if (st.kind === 1) b *= Math.sin(time * 23 + st.phase) > 0.7 || Math.random() < 0.08 ? 0.08 : 1;
+      if (lampFlick) b *= 0.15;
+      st.b = b;
+      for (const t of this.tubes) t.setColorAt(i, new THREE.Color(0.04 + b, 0.04 + b, 0.04 + b));
+    });
+    for (const t of this.tubes) if (t.instanceColor) t.instanceColor.needsUpdate = true;
+    // les six néons allumés les plus proches éclairent la scène
+    const cam = this.camera.position;
+    const near = this.lampPos
+      .map((p, i) => ({ i, d: (p.x - cam.x) ** 2 + (p.z - cam.z) ** 2 }))
+      .sort((a, b) => a.d - b.d)
+      .slice(0, this.areas.length);
+    this.areas.forEach((a, k) => {
+      const n = near[k];
+      if (!n) return void (a.intensity = 0);
+      a.position.copy(this.lampPos[n.i]).setY(H - 0.06);
+      a.rotation.set(-Math.PI / 2, 0, this.lampRot[n.i]);
+      a.intensity = this.lampState[n.i].b * 16;
+    });
+    this.hemi.intensity = 0.03 + lamp * 0.35 + this.lightning * 1.5;
     this.fog.density = 0.11 - this.power * 0.045;
     if (this.windowMat) this.windowMat.emissiveIntensity = 0.03 + this.lightning * 2.5;
     const flick = opts.flicker > 0 && Math.random() < opts.flicker * 0.7 ? 0.1 : 1;
-    this.flashlight.intensity = 30 * flick;
+    this.flashlight.intensity = 45 * flick;
     const fr = opts.frightLeft;
     this.flareLight.intensity = fr > 0 ? (fr < 3 ? (Math.random() < 0.4 ? 1.5 : 7) : 6 + Math.random() * 3) : 0;
     for (const f of this.flares.values()) f.light.intensity = 2 + Math.random() * 2.5;
@@ -718,6 +944,16 @@ export class World {
       let dy = yaw - c.group.rotation.y;
       dy = Math.atan2(Math.sin(dy), Math.cos(dy));
       c.group.rotation.y += dy * Math.min(1, dt * 10);
+      // animation : marche à la vitesse réelle, attente dans la morgue
+      const moved = c.group.position.distanceTo(c.last) / Math.max(dt, 1e-3);
+      c.last.copy(c.group.position);
+      if (c.walk && c.idle) {
+        const walking = gh.mode !== 'house' && game.phase === 'play' && moved > 0.2 && moved < 30;
+        c.walk.weight += ((walking ? 1 : 0) - c.walk.weight) * Math.min(1, dt * 6);
+        c.idle.weight = 1 - c.walk.weight;
+        c.walk.timeScale = walking ? Math.min(2.5, moved / 2.6) * (gh.frightened ? 1.3 : 1) : 1;
+      }
+      c.mixer.update(dt);
       const eyesOnly = gh.mode === 'eyes';
       // en yeux seuls : on cache tout le reste du corps
       c.body.traverse((o) => {
@@ -750,11 +986,13 @@ export class World {
       if (c.screen) c.screen.emissiveIntensity = Math.floor(time * (game.chase ? 2.2 : 1.1)) % 2 === 0 ? 3 : 1;
     });
 
+    if (this.phantom.group.visible) this.phantom.mixer.update(dt);
+
     // caméra
     this.camera.position.set(p.x * TILE, EYE, p.y * TILE);
 
     // faisceau et poussière : bien visibles dans le noir, presque rien sous les néons
-    const beamI = (this.flashlight.intensity / 30) * (1 - this.power * 0.7);
+    const beamI = (this.flashlight.intensity / 45) * (1 - this.power * 0.7);
     (this.beam.material as THREE.ShaderMaterial).uniforms.intensity.value = beamI;
     const du = (this.dust.material as THREE.ShaderMaterial).uniforms;
     du.cam.value.copy(this.camera.position);

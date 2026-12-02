@@ -14,6 +14,15 @@ npm.cmd run dev
 
 Puis ouvre http://localhost:5191 dans Chrome. Mets un casque : on repère les ennemis à l'oreille.
 
+## Version 3 (2/12), plus réaliste
+
+- Les commandes d'avant reviennent par défaut : la souris pour regarder (clique d'abord dans le jeu), ZQSD ou les flèches pour marcher, Espace pour courir. Les commandes simples restent dans Réglages → Commandes.
+- Murs, sols et plafonds en textures photo (ambientCG, licence CC0) : plâtre peint, terrazzo, carrelage, béton, briques, dalles de plafond, avec leur relief et leur brillance.
+- Un vrai couloir d'hôpital : lambris, main courante, plinthes, portes de chambres numérotées, extincteurs, horloges, radiateurs, distributeurs de gel, panneaux, poubelles, grilles d'aération (tout fait dans Blender).
+- Éclairage : chaque néon proche éclaire vraiment, certains grésillent, d'autres sont morts ; la lampe torche a un motif de vraie lampe ; rendu plus doux (AgX) ; grain réduit.
+- Les quatre ennemis marchent : squelettes et animations faits dans Blender (la Roue boite, le Bip a de grands pas raides, la Toux traîne les pieds) ; peau plus pâle.
+- Réglages → Graphismes : Haute par défaut, Ultra (ombres de contact dans les coins, PC puissant), Normale si ça rame.
+
 ## Version 2 (2/12), d'après tes retours
 
 - Plus rapide : la marche va environ 25 % plus vite, et Espace fait courir tant que la petite jauge blanche tient (3 s, elle se recharge en marchant).
@@ -49,8 +58,8 @@ Le reste est à nous : le nom, l'hôpital, les cinq plans, les sons, les ennemis
 
 ## À tester par toi
 
-- [ ] Le menu s'ouvre ; « Commencer » lance l'étage 1.
-- [ ] ↑ fait avancer ; ← ou → appuyé un peu avant un croisement fait tourner au bon endroit ; ↓ fait demi-tour ; Espace fait courir.
+- [ ] Le menu s'ouvre ; « Commencer » lance l'étage 1 ; clic dans le jeu, la souris tourne la vue, ZQSD fait marcher, Espace fait courir.
+- [ ] Le jeu reste fluide en Graphismes Haute ; essaie Ultra pour voir si ton PC suit.
 - [ ] La petite carte montre les gélules ; le talkie bleu clignote dessus, et une fois ramassé les quatre s'y affichent 12 s.
 - [ ] Le courant saute : noir, bruit sourd, message. Puis les néons reviennent.
 - [ ] On entend chaque ennemi de son côté : grincement, bip, écho, toux. Le cœur s'accélère quand l'un d'eux approche.

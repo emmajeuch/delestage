@@ -46,8 +46,8 @@
     <section id="howto" class="screen" hidden>
       <h2>Comment jouer</h2>
       <p>Ramasse toutes les gélules orange de l'étage pour descendre au suivant. Il y a cinq étages.</p>
-      <p><b>↑</b> (ou Z) pour avancer. <b>←</b> et <b>→</b> (ou Q et D) : tu tournes au prochain croisement, tout seul, comme dans un couloir. <b>↓</b> (ou S) : demi-tour. <b>Espace</b> : courir, tant que la jauge tient. <b>M</b> : grande carte. <b>Échap</b> : pause.</p>
-      <p>Tu préfères la souris ? Réglages → Commandes → Libres (souris pour regarder, ZQSD pour marcher).</p>
+      <p>La souris pour regarder (clique d'abord dans le jeu), <b>ZQSD</b> ou les flèches pour marcher. <b>Espace</b> : courir, tant que la jauge tient. <b>M</b> : grande carte. <b>Échap</b> : pause.</p>
+      <p>Sans souris : Réglages → Commandes → Simples (↑ avancer, ← → tourner au prochain croisement, ↓ demi-tour).</p>
       <p>La petite carte en bas à droite montre les gélules qui restent. Deux fois par étage, un <b>talkie</b> bleu tombe quelque part : ramasse-le, et la sécurité te donne la position des quatre sur la carte pendant 12 secondes.</p>
       <p>Quand les néons s'allument, ils regagnent chacun leur coin. Quand le courant saute, ils te cherchent.</p>
       <p>Les quatre <b>fusées de détresse</b> rouges les font fuir quelques secondes : touche-les pendant que la fusée brûle et ils retournent à la morgue. Plus vite tu enchaînes, plus ça rapporte (200, 400, 800, 1600).</p>
@@ -58,11 +58,18 @@
 
     <section id="settings" class="screen" hidden>
       <h2>Réglages</h2>
+      <label>Graphismes
+        <select id="s-quality">
+          <option value="ultra">Ultra (ombres de contact dans les coins, PC puissant)</option>
+          <option value="haute">Haute</option>
+          <option value="normale">Normale (pour un PC qui rame)</option>
+        </select>
+      </label>
       <label>Volume <input type="range" id="s-volume" min="0" max="1" step="0.05" /></label>
       <label>Commandes
         <select id="s-controls">
+          <option value="libres">Souris + ZQSD</option>
           <option value="simple">Simples (flèches, virages tout seuls)</option>
-          <option value="libres">Libres (souris + ZQSD)</option>
         </select>
       </label>
       <label>Sensibilité de la souris <input type="range" id="s-sens" min="0.3" max="3" step="0.1" /></label>
@@ -103,7 +110,7 @@
     <section id="card" class="screen card" hidden>
       <h2 id="card-title"></h2>
       <p id="card-text"></p>
-      <p class="keys">↑ avancer · ← → tourner au prochain croisement · ↓ demi-tour · Espace courir · M carte · Échap pause</p>
+      <p class="keys" id="card-keys"></p>
       <p class="foot">Clique ou appuie sur Entrée</p>
     </section>
 

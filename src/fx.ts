@@ -66,7 +66,7 @@ export function makeBeam(length = 11, radius = 2.3) {
       void main() {
         float edge = pow(abs(dot(vNormal, vView)), 1.5);
         float fade = smoothstep(0.0, 0.08, vAlong) * pow(1.0 - vAlong, 2.0);
-        gl_FragColor = vec4(color * 0.11 * intensity * fade * edge, 1.0);
+        gl_FragColor = vec4(color * 0.03 * intensity * fade * edge, 1.0);
       }`,
     transparent: true,
     depthWrite: false,

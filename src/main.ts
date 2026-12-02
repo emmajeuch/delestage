@@ -14,9 +14,13 @@ interface Settings {
   scares: 'normal' | 'reduced';
   map: boolean;
   controls: 'simple' | 'libres';
+  quality: 'ultra' | 'haute' | 'normale';
 }
-const DEFAULTS: Settings = { volume: 0.8, sens: 1, bright: 1, fov: 75, difficulty: 'normale', scares: 'normal', map: true, controls: 'simple' };
-const settings: Settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('delestage.settings') || '{}') };
+const DEFAULTS: Settings = { volume: 0.8, sens: 1, bright: 1, fov: 75, difficulty: 'normale', scares: 'normal', map: true, controls: 'libres', quality: 'haute' };
+const stored = JSON.parse(localStorage.getItem('delestage.settings') || '{}');
+// version 3 : retour aux commandes souris + ZQSD par défaut (choix d'Emma du 2/12)
+if ((stored.v ?? 0) < 3) delete stored.controls;
+const settings: Settings & { v: number } = { ...DEFAULTS, ...stored, v: 3 };
 const saveSettings = () => localStorage.setItem('delestage.settings', JSON.stringify(settings));
 interface Rec {
   score: number;
@@ -75,7 +79,9 @@ function message(text: string) {
 
 function applySettings() {
   sound.setVolume(settings.volume);
-  world.renderer.toneMappingExposure = settings.bright;
+  world.renderer.toneMappingExposure = settings.bright * 1.3;
+  if (world.quality !== settings.quality) world.setQuality(settings.quality);
+  $<HTMLSelectElement>('s-quality').value = settings.quality;
   world.camera.fov = settings.fov;
   world.camera.updateProjectionMatrix();
   $<HTMLInputElement>('s-volume').value = String(settings.volume);
@@ -86,9 +92,13 @@ function applySettings() {
   $<HTMLSelectElement>('s-scares').value = settings.scares;
   $<HTMLInputElement>('s-map').checked = settings.map;
   $<HTMLSelectElement>('s-controls').value = settings.controls;
+  $('card-keys').textContent =
+    settings.controls === 'simple'
+      ? '↑ avancer · ← → tourner au prochain croisement · ↓ demi-tour · Espace courir · M carte · Échap pause'
+      : 'Clique pour viser à la souris · ZQSD marcher · Espace courir · M carte · Échap pause';
 }
 
-for (const id of ['s-volume', 's-sens', 's-bright', 's-fov', 's-difficulty', 's-scares', 's-map', 's-controls']) {
+for (const id of ['s-volume', 's-sens', 's-bright', 's-fov', 's-difficulty', 's-scares', 's-map', 's-controls', 's-quality']) {
   $(id).addEventListener('input', () => {
     settings.volume = +$<HTMLInputElement>('s-volume').value;
     settings.sens = +$<HTMLInputElement>('s-sens').value;
@@ -98,6 +108,7 @@ for (const id of ['s-volume', 's-sens', 's-bright', 's-fov', 's-difficulty', 's-
     settings.scares = $<HTMLSelectElement>('s-scares').value as Settings['scares'];
     settings.map = $<HTMLInputElement>('s-map').checked;
     settings.controls = $<HTMLSelectElement>('s-controls').value as Settings['controls'];
+    settings.quality = $<HTMLSelectElement>('s-quality').value as Settings['quality'];
     saveSettings();
     applySettings();
   });
@@ -478,7 +489,7 @@ world.renderer.setAnimationLoop(() => {
     world.power = state === 'over' && lastWon ? 1 : 0.15 + (Math.random() < 0.02 ? 0.5 : 0);
     world.update(game, dt, time, { flicker: 0, frightLeft: 0 });
     world.camera.rotation.set(0, yaw, 0);
-    world.setFx({ aberration: 0.004, grain: 0.07, warp: 0, tintAmount: 0, time });
+    world.setFx({ aberration: 0.002, grain: 0.035, warp: 0, tintAmount: 0, time });
   }
   if (msgT > 0 && (msgT -= dt) <= 0) $('msg').style.opacity = '0';
   world.render();
@@ -574,7 +585,7 @@ function frame(dt: number) {
   const dying = game.phase === 'dying' ? Math.min(1, dyingT * 2) : 0;
   world.setFx({
     aberration: 0.0015 + threat * threat * 0.02 + (flickerTime > 0 ? 0.008 : 0) + dying * 0.03,
-    grain: 0.06 + threat * 0.06 + (1 - world.power) * 0.03,
+    grain: 0.03 + threat * 0.05 + (1 - world.power) * 0.02,
     warp: threat > 0.6 ? (threat - 0.6) * 1.2 : 0,
     tintAmount: dying * 0.6 + (game.fright > 0 ? 0.12 : 0),
     tint: game.phase === 'dying' ? 0x9a0a00 : 0xff5a20,

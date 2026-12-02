@@ -37,8 +37,8 @@ def mat(nom, couleur, metal=0.0, rugo=0.6, emission=None, force=0.0, vcol=False)
 
 
 M = {
-    'peau': mat('Peau', (0.30, 0.29, 0.27), 0, 0.75, vcol=True),
-    'peau_toux': mat('PeauToux', (0.36, 0.33, 0.30), 0, 0.8, vcol=True),
+    'peau': mat('Peau', (0.40, 0.41, 0.40), 0, 0.6, vcol=True),
+    'peau_toux': mat('PeauToux', (0.44, 0.42, 0.40), 0, 0.65, vcol=True),
     'blouse': mat('Blouse', (0.30, 0.40, 0.40), 0, 0.9, vcol=True),
     'masque': mat('Masque', (0.62, 0.66, 0.66), 0, 0.9),
     'oeil': mat('Oeil', (1, 1, 1), 0, 0.3, (1, 1, 1), 4),
@@ -146,8 +146,8 @@ def lisse(o, angle=0.6):
 def corps(nom, os_, parent, matl, bosses=0.012, seed=0):
     """os_ : liste de segments (a, b, r_a, r_b) ; des métaballes tout du long, puis maillage, peau bosselée, crasse."""
     mb = bpy.data.metaballs.new(nom + '_mb')
-    mb.resolution = 0.035
-    mb.render_resolution = 0.035
+    mb.resolution = 0.028
+    mb.render_resolution = 0.028
     mb.threshold = 0.6
     for a, b, ra, rb in os_:
         a, b = Vector(a), Vector(b)
@@ -186,7 +186,7 @@ def corps(nom, os_, parent, matl, bosses=0.012, seed=0):
     bm.free()
     lisse(o)
     d = o.modifiers.new('allege', 'DECIMATE')
-    d.ratio = 0.35
+    d.ratio = 0.45
     return o
 
 
@@ -199,6 +199,12 @@ def squelette(h=1.0, voute=0.0, epaules=0.24, bras=1.0, jambes=1.0, maigre=1.0, 
     nuque = Vector((0, -0.38 * voute - 0.06, 1.78 * s - 0.06 * voute))
     tete_c = nuque + Vector((cou * 0.05, -0.07 - 0.1 * voute, 0.15 * tete))
     m = maigre
+    os_ = [
+        ('bassin', bassin - Vector((0, 0, 0.12)), torse, None),
+        ('poitrine', torse, poitrine, 'bassin'),
+        ('cou', poitrine, nuque, 'poitrine'),
+        ('tete', nuque, tete_c + Vector((0, 0, 0.12)), 'cou'),
+    ]
     segs = [
         (bassin, torse, 0.13 * m, 0.12 * m),
         (torse, poitrine, 0.12 * m, 0.16 * m),
@@ -211,6 +217,7 @@ def squelette(h=1.0, voute=0.0, epaules=0.24, bras=1.0, jambes=1.0, maigre=1.0, 
         poignet = coude + Vector((sx * 0.02, -0.08 - 0.1 * voute, -0.40 * s * bras))
         main = poignet + Vector((sx * 0.01, -0.03, -0.12))
         segs += [(poitrine, ep, 0.07 * m, 0.055), (ep, coude, 0.045, 0.035), (coude, poignet, 0.035, 0.027), (poignet, main, 0.03, 0.022)]
+        c = 'G' if sx < 0 else 'D'
         for k in range(4):  # doigts trop longs
             dx = (k - 1.5) * 0.018
             segs.append((main, main + Vector((sx * 0.01 + dx, -0.02 - 0.01 * k, -0.16 - 0.03 * (k % 2))), 0.011, 0.006))
@@ -219,18 +226,122 @@ def squelette(h=1.0, voute=0.0, epaules=0.24, bras=1.0, jambes=1.0, maigre=1.0, 
         cheville = genou + Vector((sx * 0.01, 0.06, -0.42 * s * jambes))
         pied = cheville + Vector((0, -0.16, -0.04))
         segs += [(bassin, hanche, 0.08 * m, 0.07 * m), (hanche, genou, 0.065 * m, 0.04), (genou, cheville, 0.04, 0.03), (cheville, pied, 0.03, 0.025)]
+        os_ += [
+            (f'epaule{c}', poitrine, ep, 'poitrine'),
+            (f'bras{c}', ep, coude, f'epaule{c}'),
+            (f'avantbras{c}', coude, poignet, f'bras{c}'),
+            (f'main{c}', poignet, main + Vector((0, -0.02, -0.14)), f'avantbras{c}'),
+            (f'cuisse{c}', hanche, genou, 'bassin'),
+            (f'tibia{c}', genou, cheville, f'cuisse{c}'),
+            (f'pied{c}', cheville, pied, f'tibia{c}'),
+        ]
     # côtes qui saillent
     for k in range(4):
         z = poitrine.z - 0.06 - k * 0.07
         y = poitrine.y + 0.02 * voute
         for sx in (-1, 1):
             segs.append((Vector((0, y - 0.08 * m, z)), Vector((sx * 0.12 * m, y - 0.04, z - 0.03)), 0.018, 0.016))
-    return segs, tete_c
+    return segs, tete_c, os_
+
+
+# ---------------------------------------------------------------- squelette et animations
+def dist_segment(p, a, b):
+    ab = b - a
+    t = max(0.0, min(1.0, (p - a).dot(ab) / max(ab.length_squared, 1e-9)))
+    return (p - (a + ab * t)).length
+
+
+def rigger(racine, nom, os_, pieces):
+    """Crée l'armature, y attache les pièces (« auto » : poids selon la distance aux os ; un nom d'os : tout sur cet os ;
+    une liste : partagé entre ces os seulement)."""
+    arm = bpy.data.objects.new(nom + '_squelette', bpy.data.armatures.new(nom + '_os'))
+    scene.collection.objects.link(arm)
+    arm.parent = racine
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.object.mode_set(mode='EDIT')
+    for n, a, b, par in os_:
+        eb = arm.data.edit_bones.new(n)
+        eb.head, eb.tail = a, b
+        if par:
+            eb.parent = arm.data.edit_bones[par]
+    bpy.ops.object.mode_set(mode='OBJECT')
+    for obj, mode in pieces:
+        mw = obj.matrix_world.copy()
+        obj.parent = arm
+        obj.matrix_world = mw
+        groupes = {n: obj.vertex_groups.new(name=n) for n, *_ in os_}
+        if isinstance(mode, str) and mode != 'auto':
+            groupes[mode].add(list(range(len(obj.data.vertices))), 1.0, 'REPLACE')
+        else:
+            permis = [o for o in os_ if mode == 'auto' or o[0] in mode]
+            for v in obj.data.vertices:
+                pw = mw @ v.co
+                ds = sorted((dist_segment(pw, Vector(a), Vector(b)), n) for n, a, b, _ in permis)[:2]
+                ws = [1 / (d + 0.015) ** 4 for d, _ in ds]
+                tot = sum(ws)
+                for (d, n), w in zip(ds, ws):
+                    groupes[n].add([v.index], w / tot, 'REPLACE')
+        mod = obj.modifiers.new('squelette', 'ARMATURE')
+        mod.object = arm
+    return arm
+
+
+def animer(arm, nom, cles, images=24):
+    """cles : (os, axe, valeurs réparties sur la boucle) ; axe 'l' = montée du bassin."""
+    act = bpy.data.actions.new(nom)
+    arm.animation_data_create()
+    arm.animation_data.action = act
+    for os_nom, axe, valeurs in cles:
+        pb = arm.pose.bones[os_nom]
+        pb.rotation_mode = 'XYZ'
+        for k, v in enumerate(valeurs):
+            f = 1 + round(k * images / (len(valeurs) - 1))
+            if axe == 'l':
+                pb.location[1] = v
+                pb.keyframe_insert('location', index=1, frame=f)
+            else:
+                pb.rotation_euler[axe] = v
+                pb.keyframe_insert('rotation_euler', index=axe, frame=f)
+    piste = arm.animation_data.nla_tracks.new()
+    piste.name = nom
+    piste.strips.new(nom, 1, act)
+    arm.animation_data.action = None
+    for pb in arm.pose.bones:
+        pb.rotation_euler = (0, 0, 0)
+        pb.location = (0, 0, 0)
+
+
+def marche(arm, nom, pas=0.45, genou=0.6, bras=0.3, boite=0.0, tronc=0.06, images=24):
+    """Une marche en boucle. boite : une jambe plus raide que l'autre."""
+    a, g = pas, genou
+    animer(arm, nom + '_Marche', [
+        ('cuisseG', 0, [-a, 0, a, 0, -a]),
+        ('cuisseD', 0, [a * (1 - boite), 0, -a * (1 - boite), 0, a * (1 - boite)]),
+        ('tibiaG', 0, [0.05, g, 0.1, 0.1, 0.05]),
+        ('tibiaD', 0, [0.1, 0.1, 0.05, g * (1 - boite), 0.1]),
+        ('brasG', 0, [bras, 0, -bras, 0, bras]),
+        ('brasD', 0, [-bras, 0, bras, 0, -bras]),
+        ('avantbrasG', 0, [-0.2, -0.35, -0.2, -0.35, -0.2]),
+        ('avantbrasD', 0, [-0.2, -0.35, -0.2, -0.35, -0.2]),
+        ('poitrine', 1, [tronc, 0, -tronc, 0, tronc]),
+        ('tete', 0, [0.05, -0.05, 0.05, -0.05, 0.05]),
+        ('bassin', 'l', [0, 0.03, 0, 0.03, 0]),
+    ], images)
+
+
+def attente(arm, nom, saccade=0.0):
+    """Respiration lente, tête qui se tord par à-coups."""
+    animer(arm, nom + '_Attente', [
+        ('poitrine', 0, [0, 0.05, 0, 0.05, 0]),
+        ('tete', 2, [0, 0.0, 0.25 + saccade, 0.25 + saccade, 0.0, -0.3 - saccade, -0.3 - saccade, 0]),
+        ('tete', 0, [0, 0.1, 0.1, 0, 0.15, 0.15, 0.05, 0]),
+        ('mainG', 0, [0, 0.1, 0, 0.1, 0]),
+        ('mainD', 0, [0.1, 0, 0.1, 0, 0.1]),
+    ], 72)
 
 
 def yeux(parent, tete, ecart=0.045, r=0.017, avance=0.12):
-    for sx in (-1, 1):
-        sphere(f'Oeil{"G" if sx < 0 else "D"}', r, tete + Vector((sx * ecart, -avance, 0.01)), M['oeil'], parent, segs=8)
+    return [sphere(f'Oeil{"G" if sx < 0 else "D"}', r, tete + Vector((sx * ecart, -avance, 0.01)), M['oeil'], parent, segs=8) for sx in (-1, 1)]
 
 
 def tete(nom, centre, parent, matl, ech=(0.85, 1.0, 1.25), r=0.12):
@@ -255,40 +366,49 @@ def pied_perfusion(nom, parent, loc):
 
 def creature_roue(nom='Creature_Roue', echo=False):
     r = vide(nom)
-    segs, t = squelette(h=1.0, voute=0.75, epaules=0.23, bras=1.15, maigre=0.9, cou=0.6 if echo else 0)
-    corps(nom + '_corps', segs, r, M['peau'], seed=3 if echo else 1)
-    tete(nom + '_tete', t, r, M['peau'], (0.8, 1.15, 1.2))
-    yeux(r, t, 0.04, 0.016, 0.13)
+    segs, t, os_ = squelette(h=1.0, voute=0.75, epaules=0.23, bras=1.15, maigre=0.9, cou=0.6 if echo else 0)
+    c = corps(nom + '_corps', segs, r, M['peau'], seed=3 if echo else 1)
+    tt = tete(nom + '_tete', t, r, M['peau'], (0.8, 1.15, 1.2))
+    ye = yeux(r, t, 0.04, 0.016, 0.13)
     # la mâchoire pend
-    sphere(nom + '_machoire', 0.06, t + Vector((0, -0.09, -0.11)), M['peau'], r, (0.9, 0.8, 1.4))
+    ma = sphere(nom + '_machoire', 0.06, t + Vector((0, -0.09, -0.11)), M['peau'], r, (0.9, 0.8, 1.4))
     if not echo:
         pied_perfusion(nom + '_perf', r, (0.35, -0.38, 0))
+    court = nom.split('_')[1]
+    arm = rigger(r, court, os_, [(c, 'auto'), (tt, 'tete'), (ma, 'tete')] + [(e, 'tete') for e in ye])
+    marche(arm, court, pas=0.4, genou=0.7, bras=0.15, boite=0.0 if echo else 0.55, tronc=0.12)
+    attente(arm, court, 0.3 if echo else 0)
     return r
 
 
 def creature_bip():
     r = vide('Creature_Bip')
-    segs, t = squelette(h=1.12, voute=0.15, epaules=0.22, bras=1.25, maigre=0.75)
+    segs, t, os_ = squelette(h=1.12, voute=0.15, epaules=0.22, bras=1.25, maigre=0.75)
     segs = segs[:3] + segs[4:]  # pas de tête : un moniteur
-    corps('Bip_corps', segs, r, M['peau'], seed=5)
+    c = corps('Bip_corps', segs, r, M['peau'], seed=5)
     ecr = vide('Bip_moniteur', r, t + Vector((0, 0.02, 0.06)))
-    boite('Bip_boitier', (0.32, 0.26, 0.26), (0, 0.03, 0), M['plastique'], ecr, biseau=0.02)
-    boite('Bip_ecran', (0.25, 0.01, 0.19), (0, -0.105, 0.01), M['ecran'], ecr)
-    tube('Bip_cable', (0, 0.15, -0.05), (0.05, 0.3, -0.7), 0.012, M['noir'], ecr)
+    pieces = [
+        boite('Bip_boitier', (0.32, 0.26, 0.26), (0, 0.03, 0), M['plastique'], ecr),
+        boite('Bip_ecran', (0.25, 0.01, 0.19), (0, -0.105, 0.01), M['ecran'], ecr),
+        tube('Bip_cable', (0, 0.15, -0.05), (0.05, 0.3, -0.7), 0.012, M['noir'], ecr),
+    ]
     # deux points verts : ses « yeux »
-    for sx in (-1, 1):
-        sphere(f'Oeil{"G" if sx < 0 else "D"}', 0.014, (sx * 0.05, -0.115, 0.04), M['oeil'], ecr, segs=8)
+    pieces += [sphere(f'Oeil{"G" if sx < 0 else "D"}', 0.014, (sx * 0.05, -0.115, 0.04), M['oeil'], ecr, segs=8) for sx in (-1, 1)]
+    bpy.context.view_layer.update()
+    arm = rigger(r, 'Bip', os_, [(c, 'auto')] + [(p, 'tete') for p in pieces])
+    marche(arm, 'Bip', pas=0.55, genou=0.35, bras=0.05, tronc=0.02, images=30)
+    attente(arm, 'Bip', 0.15)
     return r
 
 
 def creature_toux():
     r = vide('Creature_Toux')
-    segs, t = squelette(h=0.82, voute=1.0, epaules=0.2, bras=1.0, maigre=1.05, tete=0.9)
-    corps('Toux_corps', segs, r, M['peau_toux'], seed=9)
-    tete('Toux_tete', t, r, M['peau_toux'], (0.95, 1.05, 1.1), 0.11)
-    yeux(r, t, 0.04, 0.014, 0.1)
+    segs, t, os_ = squelette(h=0.82, voute=1.0, epaules=0.2, bras=1.0, maigre=1.05, tete=0.9)
+    c = corps('Toux_corps', segs, r, M['peau_toux'], seed=9)
+    tt = tete('Toux_tete', t, r, M['peau_toux'], (0.95, 1.05, 1.1), 0.11)
+    ye = yeux(r, t, 0.04, 0.014, 0.1)
     # masque chirurgical
-    sphere('Toux_masque', 0.075, t + Vector((0, -0.085, -0.04)), M['masque'], r, (1.1, 0.55, 0.8))
+    mq = sphere('Toux_masque', 0.075, t + Vector((0, -0.085, -0.04)), M['masque'], r, (1.1, 0.55, 0.8))
     # blouse d'hôpital : un cône ouvert sur les épaules
     bm = bmesh.new()
     bmesh.ops.create_cone(bm, cap_ends=False, segments=20, radius1=0.36, radius2=0.18, depth=0.85)
@@ -304,6 +424,10 @@ def creature_toux():
     bl.location = (0, -0.25, 1.0)
     bl.rotation_euler = (-0.45, 0, 0)
     lisse(bl)
+    bpy.context.view_layer.update()
+    arm = rigger(r, 'Toux', os_, [(c, 'auto'), (tt, 'tete'), (mq, 'tete'), (bl, ['bassin', 'poitrine', 'cou'])] + [(e, 'tete') for e in ye])
+    marche(arm, 'Toux', pas=0.25, genou=0.5, bras=0.1, tronc=0.08, images=20)
+    attente(arm, 'Toux', 0)
     return r
 
 
@@ -474,6 +598,98 @@ def bonus():
     boite('Bc_carte', (0.03, 0.008, 0.012), (0, -0.044, 0), M['blanc'], r)
 
 
+# ---------------------------------------------------------------- décor mural (dos contre le mur en y = 0, face vers -Y)
+M['bois'] = mat('BoisPorte', (0.42, 0.30, 0.20), 0, 0.55)
+M['cadre'] = mat('Cadre', (0.55, 0.56, 0.55), 0.7, 0.35)
+M['extincteur'] = mat('Extincteur', (0.55, 0.03, 0.02), 0.2, 0.3)
+M['radiateur'] = mat('Radiateur', (0.75, 0.74, 0.70), 0.3, 0.45)
+M['grille'] = mat('Grille', (0.6, 0.6, 0.58), 0.5, 0.5)
+M['verre'] = mat('Verre', (0.05, 0.07, 0.08), 0.0, 0.05)
+
+
+def porte_chambre():
+    r = vide('PorteChambre')
+    boite('Pc_cadre_h', (1.12, 0.1, 0.06), (0, -0.02, 2.13), M['cadre'], r)
+    for sx in (-1, 1):
+        boite(f'Pc_cadre{sx}', (0.06, 0.1, 2.16), (sx * 0.53, -0.02, 1.08), M['cadre'], r)
+    boite('Pc_battant', (1.0, 0.045, 2.08), (0, -0.03, 1.05), M['bois'], r, biseau=0.006)
+    boite('Pc_vitre', (0.16, 0.05, 0.7), (0.22, -0.03, 1.45), M['verre'], r)
+    boite('Pc_plaque', (0.2, 0.06, 0.3), (-0.32, -0.035, 1.1), M['chrome'], r)
+    boite('Pc_garde', (1.0, 0.05, 0.25), (0, -0.035, 0.14), M['chrome'], r)
+    tube('Pc_poignee', (-0.38, -0.08, 1.02), (-0.24, -0.08, 1.02), 0.012, M['chrome'], r)
+    boite('Pc_numero', (0.18, 0.012, 0.1), (0, -0.02, 2.28), M['blanc'], r)
+    return r
+
+
+def extincteur():
+    r = vide('Extincteur')
+    boite('Ex_support', (0.12, 0.03, 0.2), (0, -0.015, 1.15), M['metal_peint'], r)
+    cyl('Ex_corps', 0.075, 0.5, (0, -0.1, 1.0), M['extincteur'], r, segs=20)
+    sphere('Ex_dome', 0.075, (0, -0.1, 1.25), M['extincteur'], r, (1, 1, 0.5), 16)
+    cyl('Ex_tete', 0.025, 0.08, (0, -0.1, 1.31), M['noir'], r, segs=12)
+    tube('Ex_tuyau', (0.02, -0.12, 1.33), (0.09, -0.16, 0.95), 0.012, M['noir'], r)
+    boite('Ex_poignee', (0.12, 0.02, 0.015), (0, -0.1, 1.36), M['metal_peint'], r)
+    return r
+
+
+def horloge():
+    r = vide('Horloge')
+    cyl('Ho_boitier', 0.17, 0.05, (0, -0.025, 2.2), M['plastique'], r, rot=(math.pi / 2, 0, 0), segs=32)
+    cyl('Ho_cadran', 0.155, 0.01, (0, -0.052, 2.2), M['blanc'], r, rot=(math.pi / 2, 0, 0), segs=32)
+    for k in range(12):
+        a = k * math.pi / 6
+        boite(f'Ho_trait{k}', (0.008, 0.004, 0.025), (0.13 * math.sin(a), -0.058, 2.2 + 0.13 * math.cos(a)), M['noir'], r, rot=(0, -a, 0))
+    boite('Ho_heures', (0.012, 0.004, 0.08), (0.02, -0.06, 2.22), M['noir'], r, rot=(0, -0.6, 0))
+    boite('Ho_minutes', (0.008, 0.004, 0.12), (-0.03, -0.062, 2.17), M['noir'], r, rot=(0, -3.7, 0))
+    return r
+
+
+def radiateur():
+    r = vide('Radiateur')
+    for k in range(14):
+        boite(f'Ra_elem{k}', (0.05, 0.08, 0.6), (-0.36 + k * 0.055, -0.06, 0.45), M['radiateur'], r, biseau=0.01)
+    tube('Ra_tuyau', (-0.42, -0.06, 0.2), (0.42, -0.06, 0.2), 0.015, M['radiateur'], r)
+    return r
+
+
+def distributeur():
+    r = vide('Distributeur')
+    boite('Di_boite', (0.12, 0.1, 0.25), (0, -0.05, 1.25), M['blanc'], r, biseau=0.01)
+    boite('Di_bouton', (0.07, 0.02, 0.05), (0, -0.105, 1.2), M['metal_peint'], r)
+    boite('Di_fenetre', (0.06, 0.005, 0.06), (0, -0.101, 1.3), M['verre'], r)
+    return r
+
+
+def panneau():
+    r = vide('Panneau')
+    boite('Pa_plaque', (0.7, 0.02, 0.2), (0, -0.01, 1.85), M['blanc'], r)
+    return r
+
+
+def poubelle():
+    r = vide('Poubelle')
+    cyl('Po_corps', 0.15, 0.45, (0, -0.2, 0.225), M['metal_peint'], r, segs=20, r2=0.16)
+    cyl('Po_couvercle', 0.162, 0.03, (0, -0.2, 0.46), M['chrome'], r, segs=20)
+    boite('Po_pedale', (0.1, 0.06, 0.015), (0, -0.37, 0.03), M['noir'], r)
+    return r
+
+
+def grille():
+    r = vide('Grille')
+    boite('Gr_cadre', (0.6, 0.6, 0.02), (0, 0, 0), M['grille'], r)
+    for k in range(9):
+        boite(f'Gr_lame{k}', (0.54, 0.02, 0.025), (0, -0.24 + k * 0.06, -0.015), M['noir'], r, rot=(0.6, 0, 0))
+    return r
+
+
+porte_chambre()
+extincteur()
+horloge()
+radiateur()
+distributeur()
+panneau()
+poubelle()
+grille()
 creature_roue()
 creature_roue('Creature_Echo', echo=True)
 creature_bip()
@@ -498,5 +714,6 @@ for i, o in enumerate(racines):
     o.location.y += (i // 6) * 2.5
 print('OBJETS', [o.name for o in racines])
 
-bpy.ops.export_scene.gltf(filepath=fichier, export_format='GLB', use_selection=False, export_apply=True, export_yup=True)
+bpy.ops.export_scene.gltf(filepath=fichier, export_format='GLB', use_selection=False, export_apply=True, export_yup=True,
+                          export_animations=True, export_animation_mode='NLA_TRACKS', export_skins=True)
 print('EXPORT OK', fichier)

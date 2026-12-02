@@ -16,14 +16,15 @@ Ouvrir http://localhost:5191. Tests : `npm.cmd test`. Version à mettre en ligne
 - `src/world.ts` : le rendu ; `src/audio.ts` : les sons ; `src/main.ts` : menus, commandes, peur.
 - `replica/` : l'étude du fonctionnement de Pac-Man (règles seulement, rien de son code, de ses images ni de ses sons).
 - `src/fx.ts` : halo, grain, faisceau de la lampe, poussière, étincelles.
-- `tools/blender/` : les modèles (`modeles.py` → `src/assets/modeles.glb`) et les textures (`textures.py` → `src/assets/tex/`), faits par script. Pour les refaire :
+- `tools/blender/` : les modèles (`modeles.py` → `src/assets/modeles.glb`) et la préparation des textures photo (`pbr.py` → `src/assets/pbr/`), faits par script. Pour les refaire :
 
 ```powershell
 & "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup -P tools/blender/modeles.py -- src/assets/modeles.glb
-& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup -P tools/blender/textures.py -- src/assets/tex
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup -P tools/blender/pbr.py -- <dossier des JPG ambientCG> src/assets/pbr
 ```
 
 ## Licences
 
 - three.js : MIT. Vite, TypeScript : MIT / Apache-2.0 (outils de construction).
-- Modèles et textures : faits par les scripts Blender de ce dépôt. Sons et effets : faits en code. Aucun fichier extérieur.
+- Modèles, squelettes et animations : faits par les scripts Blender de ce dépôt. Sons et effets : faits en code.
+- Textures photo (`src/assets/pbr/`) : ambientCG, licence CC0 (domaine public), https://ambientcg.com : OfficeCeiling001, PaintedPlaster017, Tiles107, Terrazzo005, Tiles139, Concrete031, Concrete049, Tiles040, Bricks105, Tiles140 (versions 1K, recompressées par `tools/blender/pbr.py`).
