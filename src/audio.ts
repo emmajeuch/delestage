@@ -10,7 +10,7 @@ export class Sound {
   private hum!: GainNode;
   private ambience!: GainNode;
   private voices: PannerNode[] = [];
-  private next = [0, 0, 0, 0];
+  private next: number[] = [];
   private heartAt = 0;
   private crackleAt = 0;
   volume = 0.8;
@@ -64,7 +64,7 @@ export class Sound {
     buzz.connect(this.gain(0.012)).connect(this.hum);
     buzz.start();
 
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 12; i++) {
       const p = this.ctx.createPanner();
       p.panningModel = 'HRTF';
       p.distanceModel = 'inverse';
@@ -247,7 +247,13 @@ export class Sound {
   }
 
   // Écoute à la place du joueur ; les voix suivent les ennemis.
-  update(listener: { x: number; z: number; yaw: number }, ghosts: { x: number; z: number; mode: string; frightened: boolean }[], threat: number, fright: number) {
+  // Écoute à la place du joueur ; chaque monstre a sa voix, placée dans l'espace.
+  update(
+    listener: { x: number; z: number; yaw: number },
+    enemies: { x: number; z: number; kind: string; state: string; stun: boolean; fake: boolean; moving: boolean }[],
+    threat: number,
+    fright: number,
+  ) {
     if (!this.started || this.ctx.state !== 'running') return;
     const t = this.ctx.currentTime;
     const L = this.ctx.listener;
@@ -265,45 +271,61 @@ export class Sound {
       L.setPosition(listener.x, 1.6, listener.z);
       L.setOrientation(-Math.sin(listener.yaw), 0, -Math.cos(listener.yaw), 0, 1, 0);
     }
-    ghosts.forEach((g, i) => {
+    enemies.forEach((e, i) => {
       const v = this.voices[i];
+      if (!v || e.fake) return;
       if (v.positionX) {
-        v.positionX.setValueAtTime(g.x, t);
+        v.positionX.setValueAtTime(e.x, t);
         v.positionY.setValueAtTime(1.5, t);
-        v.positionZ.setValueAtTime(g.z, t);
-      } else v.setPosition(g.x, 1.5, g.z);
-      if (t < this.next[i]) return;
-      if (g.mode === 'house') {
-        this.next[i] = t + 4 + Math.random() * 4;
-        if (i === 3) this.cough(v, t);
+        v.positionZ.setValueAtTime(e.z, t);
+      } else v.setPosition(e.x, 1.5, e.z);
+      if (t < (this.next[i] ?? 0)) return;
+      if (e.stun) {
+        // aveuglé : il gémit
+        this.tone(640, 0.6, { gain: 0.14, to: 300, dest: v, when: t, attack: 0.05 });
+        this.next[i] = t + 1.4 + Math.random() * 0.5;
         return;
       }
-      if (g.mode === 'eyes') {
-        this.noise(0.3, { type: 'bandpass', f: 600, to: 2400, q: 2, gain: 0.25, dest: v, when: t });
-        this.next[i] = t + 0.5;
-        return;
-      }
-      if (g.frightened) {
-        this.tone(760 + i * 60, 0.6, { gain: 0.18, to: 330, dest: v, when: t, attack: 0.05 });
-        this.next[i] = t + 1.1 + Math.random() * 0.4;
-        return;
-      }
-      if (i === 0) {
-        this.squeak(v, t, 1);
-        this.squeak(this.voices[2], t + 0.42, 0.8); // l'Écho répète la Roue
-        this.next[0] = t + 0.55 + Math.random() * 0.25;
-        this.next[2] = Math.max(this.next[2], t + 0.6);
-      } else if (i === 1) {
-        this.tone(980, 0.07, { gain: 0.22, dest: v, when: t });
-        this.next[1] = t + (threat > 0.5 ? 0.45 : 0.95);
-      } else if (i === 2) {
-        this.next[2] = t + 2; // ne parle que par la voix de la Roue
-      } else {
-        this.cough(v, t);
-        this.next[3] = t + 2.5 + Math.random() * 3;
+      switch (e.kind) {
+        case 'roue':
+          if (!e.moving) return void (this.next[i] = t + 0.5);
+          this.squeak(v, t, 1);
+          this.next[i] = t + (e.state === 'chase' ? 0.45 : 0.7) + Math.random() * 0.25;
+          break;
+        case 'toux':
+          if (e.state === 'warn') return void (this.next[i] = t + 2);
+          this.cough(v, t);
+          this.next[i] = t + 2.5 + Math.random() * 3;
+          break;
+        case 'echo':
+          // un frottement de pieds nus, seulement quand il bouge
+          if (e.moving) this.noise(0.25, { type: 'bandpass', f: 380, q: 1.2, gain: 0.35, dest: v, when: t, attack: 0.03 });
+          this.next[i] = t + 0.28;
+          break;
+        case 'drap':
+          if (e.state === 'dormant') {
+            // un souffle lent sous le linge
+            this.noise(1.2, { type: 'lowpass', f: 500, gain: 0.08, dest: v, when: t, attack: 0.5 });
+            this.next[i] = t + 3 + Math.random() * 2;
+          } else {
+            this.noise(0.15, { type: 'bandpass', f: 900 + Math.random() * 400, q: 0.8, gain: 0.3, dest: v, when: t });
+            this.next[i] = t + 0.35 + Math.random() * 0.2;
+          }
+          break;
+        case 'bip':
+          this.tone(980, 0.07, { gain: 0.22, dest: v, when: t });
+          this.next[i] = t + (e.state === 'chase' ? 0.35 : 0.95);
+          break;
+        case 'disj':
+          // bourdonnement électrique, grésillements
+          this.tone(50, 0.9, { type: 'sawtooth', gain: 0.25, dest: v, when: t, attack: 0.1 });
+          this.tone(100, 0.9, { type: 'square', gain: 0.05, dest: v, when: t, attack: 0.1 });
+          for (let k = 0; k < 4; k++) this.noise(0.03, { type: 'highpass', f: 3000, gain: 0.2, dest: v, when: t + Math.random() * 0.8 });
+          this.next[i] = t + 0.85;
+          break;
       }
     });
-    // cœur : plus vite quand un ennemi est près
+    // cœur : plus vite quand un monstre est près
     if (threat > 0.12 && t >= this.heartAt) {
       const g = 0.15 + threat * 0.5;
       this.tone(58, 0.14, { gain: g, to: 40, when: t });
@@ -314,6 +336,58 @@ export class Sound {
       this.noise(0.03, { type: 'highpass', f: 2500 + Math.random() * 3000, gain: 0.06 + Math.random() * 0.06 });
       this.crackleAt = t + 0.03 + Math.random() * 0.12;
     }
+  }
+
+  // --- nouveaux sons de la v4 ---
+  coughAt(i: number) {
+    const v = this.voices[i];
+    if (!v) return;
+    const t = this.ctx.currentTime;
+    for (let k = 0; k < 4; k++) this.noise(0.16, { type: 'bandpass', f: 600 - k * 50, q: 1.2, gain: 0.7, dest: v, when: t + k * 0.25, attack: 0.008 });
+  }
+  shriek(i: number) {
+    const v = this.voices[i] ?? this.master;
+    this.tone(1300, 0.7, { type: 'sawtooth', gain: 0.25, to: 420, dest: v });
+    this.noise(0.6, { type: 'bandpass', f: 2200, q: 0.8, gain: 0.4, dest: v, to: 600 });
+  }
+  throwAt(i: number) {
+    const v = this.voices[i] ?? this.master;
+    this.noise(0.25, { type: 'bandpass', f: 700, to: 2400, q: 1, gain: 0.3, dest: v });
+  }
+  hit() {
+    this.tone(90, 0.3, { gain: 0.5, to: 40 });
+    this.noise(0.3, { type: 'lowpass', f: 800, gain: 0.4 });
+  }
+  power(id: string) {
+    const t = this.ctx.currentTime;
+    if (id === 'adrenaline') {
+      this.noise(0.5, { type: 'bandpass', f: 300, to: 2000, q: 1, gain: 0.3 });
+      for (let k = 0; k < 4; k++) this.tone(62, 0.12, { gain: 0.5, to: 40, when: t + k * 0.22 });
+    } else if (id === 'flash') {
+      this.tone(2000, 0.5, { gain: 0.08, to: 6000 });
+      this.noise(0.25, { type: 'highpass', f: 1500, gain: 0.6, when: t + 0.45 });
+    } else if (id === 'cameras') {
+      this.radio();
+    } else {
+      this.tone(60, 1.2, { type: 'sine', gain: 0.4, to: 120, attack: 0.1 });
+      this.tone(180, 1.2, { type: 'triangle', gain: 0.06, attack: 0.1 });
+    }
+  }
+  frenzy() {
+    const t = this.ctx.currentTime;
+    for (let k = 0; k < 6; k++) this.tone(k % 2 ? 520 : 690, 0.3, { type: 'square', gain: 0.07, when: t + k * 0.35 });
+    this.tone(45, 2.5, { gain: 0.5, to: 30, attack: 0.05 });
+  }
+  key() {
+    const t = this.ctx.currentTime;
+    this.tone(1800, 0.4, { type: 'triangle', gain: 0.1, when: t });
+    this.tone(2400, 0.5, { type: 'triangle', gain: 0.08, when: t + 0.08 });
+    this.tone(36, 3, { type: 'sawtooth', gain: 0.25, to: 28, when: t + 0.4, attack: 0.3 });
+  }
+  elevator() {
+    const t = this.ctx.currentTime;
+    this.tone(880, 1.2, { gain: 0.12, when: t });
+    this.tone(660, 1.5, { gain: 0.1, when: t + 0.4 });
   }
 
   private squeak(dest: Dest, when: number, k: number) {

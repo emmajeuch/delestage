@@ -1,10 +1,13 @@
 import { Game, DX, DY, type GameEvent } from './sim.ts';
 import { World } from './world.ts';
 import { Sound } from './audio.ts';
-import { TILE, LAST_LEVEL, GHOSTS } from './rules.ts';
+import * as R from './rules.ts';
+import type { PowerId } from './rules.ts';
 import { FLOORS } from './mazes.ts';
 
-// --- réglages et records, gardés dans le navigateur ---
+const { TILE, LAST_LEVEL, MONSTERS, POWERS, POWER_IDS } = R;
+
+// --- réglages, gardés dans le navigateur ---
 interface Settings {
   volume: number;
   sens: number;
@@ -18,19 +21,35 @@ interface Settings {
 }
 const DEFAULTS: Settings = { volume: 0.8, sens: 1, bright: 1, fov: 75, difficulty: 'normale', scares: 'normal', map: true, controls: 'libres', quality: 'haute' };
 const stored = JSON.parse(localStorage.getItem('delestage.settings') || '{}');
-// version 3 : retour aux commandes souris + ZQSD par défaut (choix d'Emma du 2/12)
 if ((stored.v ?? 0) < 3) delete stored.controls;
 const settings: Settings & { v: number } = { ...DEFAULTS, ...stored, v: 3 };
 const saveSettings = () => localStorage.setItem('delestage.settings', JSON.stringify(settings));
-interface Rec {
-  score: number;
-  level: number;
-  date: string;
-}
-const records: Rec[] = JSON.parse(localStorage.getItem('delestage.records') || '[]');
-const best = () => records[0]?.score ?? 0;
+const DIFF = { douce: 0.85, normale: 1, cruelle: 1.12 };
 
-const DIFF = { douce: { ghostSpeed: 0.88, fright: 1.5 }, normale: { ghostSpeed: 1, fright: 1 }, cruelle: { ghostSpeed: 1.08, fright: 0.7 } };
+// --- la progression (salle de garde) ---
+interface Profile {
+  unlocked: number;
+  best: Record<number, { rank: string; time: number }>;
+  points: number;
+  upgrades: Partial<Record<PowerId, number>>;
+  equipped: (PowerId | null)[];
+}
+const NEW_PROFILE: Profile = { unlocked: 1, best: {}, points: 0, upgrades: {}, equipped: [null, null] };
+let profile: Profile = { ...structuredClone(NEW_PROFILE), ...JSON.parse(localStorage.getItem('delestage.profil') || '{}') };
+const saveProfile = () => localStorage.setItem('delestage.profil', JSON.stringify(profile));
+const unlockedPowers = () => POWER_IDS.filter((p) => POWERS[p].unlock <= profile.unlocked);
+// un pouvoir qui vient de s'ouvrir s'équipe tout seul s'il reste une place
+let autoSeen = new Set<PowerId>(JSON.parse(localStorage.getItem('delestage.vus') || '[]'));
+function autoEquip() {
+  for (const p of unlockedPowers()) {
+    if (autoSeen.has(p)) continue;
+    autoSeen.add(p);
+    if (profile.equipped.includes(p)) continue;
+    const free = profile.equipped.indexOf(null);
+    if (free >= 0) profile.equipped[free] = p;
+  }
+  localStorage.setItem('delestage.vus', JSON.stringify([...autoSeen]));
+}
 
 // --- éléments ---
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -38,23 +57,25 @@ const canvas = $<HTMLCanvasElement>('view');
 const world = new World(canvas);
 const sound = new Sound();
 await world.load();
-let game = new Game({ seed: Date.now() % 100000 });
+let game = new Game({ level: 1, seed: 3 });
 world.build(game);
 
-type State = 'menu' | 'playing' | 'paused' | 'card' | 'over';
+type State = 'menu' | 'playing' | 'paused' | 'card' | 'over' | 'result';
 let state: State = 'menu';
 let screenStack: string[] = ['menu'];
 let yaw = Math.PI / 2;
 let targetYaw = yaw; // commandes simples : le cap visé, au quart de tour
-let turnReq = 0; // +1 gauche, -1 droite, en attente du prochain croisement
+let turnReq = 0;
 let turnReqT = 0;
 let pitch = 0;
 const keys = new Set<string>();
 let cardAction: (() => void) | null = null;
+let pendingPower: number | undefined;
 
-// état de la peur
+// ambiance
 let flickerTime = 0;
 let powerTarget = 1;
+let powerTimer = 35;
 let lightningAt = 8;
 let flashT = 0;
 let sirenAt = 4;
@@ -65,25 +86,35 @@ let clearT = 0;
 let stepDist = 0;
 let bob = 0;
 let msgT = 0;
-let lastWon = false;
+let radioT = 0;
+let orbT = 0;
+let warned10 = false;
+let time = 0;
+
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 function show(id: string | null) {
   for (const s of document.querySelectorAll<HTMLElement>('.screen')) s.hidden = s.id !== id;
 }
-
 function message(text: string) {
   $('msg').textContent = text;
   $('msg').style.opacity = '1';
   msgT = 2.6;
+}
+// le poste de sécurité, au talkie
+function radio(text: string) {
+  $('radio').textContent = `Sécurité : « ${text} »`;
+  $('radio').style.opacity = '1';
+  radioT = 5;
 }
 
 function applySettings() {
   sound.setVolume(settings.volume);
   world.renderer.toneMappingExposure = settings.bright * 1.3;
   if (world.quality !== settings.quality) world.setQuality(settings.quality);
-  $<HTMLSelectElement>('s-quality').value = settings.quality;
   world.camera.fov = settings.fov;
   world.camera.updateProjectionMatrix();
+  $<HTMLSelectElement>('s-quality').value = settings.quality;
   $<HTMLInputElement>('s-volume').value = String(settings.volume);
   $<HTMLInputElement>('s-sens').value = String(settings.sens);
   $<HTMLInputElement>('s-bright').value = String(settings.bright);
@@ -94,10 +125,9 @@ function applySettings() {
   $<HTMLSelectElement>('s-controls').value = settings.controls;
   $('card-keys').textContent =
     settings.controls === 'simple'
-      ? '↑ avancer · ← → tourner au prochain croisement · ↓ demi-tour · Espace courir · M carte · Échap pause'
-      : 'Clique pour viser à la souris · ZQSD marcher · Espace courir · M carte · Échap pause';
+      ? '↑ avancer · ← → tourner au prochain croisement · ↓ demi-tour · Espace courir · A / E pouvoirs · M carte · Échap pause'
+      : 'Clique pour viser · ZQSD marcher · Espace courir · clic gauche / A et clic droit / E : pouvoirs · R demi-tour · M carte · Échap pause';
 }
-
 for (const id of ['s-volume', 's-sens', 's-bright', 's-fov', 's-difficulty', 's-scares', 's-map', 's-controls', 's-quality']) {
   $(id).addEventListener('input', () => {
     settings.volume = +$<HTMLInputElement>('s-volume').value;
@@ -114,30 +144,85 @@ for (const id of ['s-volume', 's-sens', 's-bright', 's-fov', 's-difficulty', 's-
   });
 }
 
-$('creatures').innerHTML = GHOSTS.map((g) => `<li><b>${g.name[0].toUpperCase() + g.name.slice(1)}</b> : ${g.hint}</li>`).join('');
+$('creatures').innerHTML = (Object.keys(MONSTERS) as R.Kind[]).map((k) => `<li><b>${cap(MONSTERS[k].name)}</b> : ${MONSTERS[k].hint}</li>`).join('');
 
-function renderRecords() {
-  $('records-list').innerHTML = records.length
-    ? records.map((r) => `<li>${r.score} points, étage ${r.level} (${r.date})</li>`).join('')
-    : '<li>Personne n’est encore ressorti.</li>';
+// --- salle de garde ---
+const fmt = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+function renderHub() {
+  autoEquip();
+  saveProfile();
+  $('hub-points').textContent = `Points d'amélioration : ${profile.points}`;
+  $('hub-floors').innerHTML = FLOORS.slice(0, LAST_LEVEL)
+    .map((f, i) => {
+      const n = i + 1;
+      const b = profile.best[n];
+      if (n > profile.unlocked) return `<li class="locked"><span class="rank">·</span>Étage ${n} — fermé</li>`;
+      return `<li><span class="rank">${b?.rank ?? '–'}</span><span>Étage ${n} — ${f.name}${b ? ` <small>(${fmt(b.time)})</small>` : ''}</span><button class="small" data-floor="${n}">Jouer</button></li>`;
+    })
+    .join('');
+  const pw = unlockedPowers();
+  $('hub-powers').innerHTML = pw.length
+    ? pw
+        .map((id) => {
+          const lv = profile.upgrades[id] ?? 0;
+          const on = profile.equipped.includes(id);
+          return `<li><span class="pw-name">${POWERS[id].name}</span><span class="pw-level">niveau ${lv + 2}</span>
+            <button class="small ${on ? 'on' : ''}" data-equip="${id}">${on ? 'Équipé' : 'Équiper'}</button>
+            ${lv < R.MAX_UPGRADE ? `<button class="small" data-up="${id}" ${profile.points < 1 ? 'disabled' : ''}>Améliorer (1 point)</button>` : '<small>au maximum</small>'}</li>
+            <li><small>${POWERS[id].desc}</small></li>`;
+        })
+        .join('')
+    : '<li><small>Ton premier pouvoir s’ouvre avant l’étage 2.</small></li>';
 }
+$('hub').addEventListener('click', (ev) => {
+  const b = (ev.target as HTMLElement).closest('button');
+  if (!b) return;
+  if (b.dataset.floor) return startFloor(+b.dataset.floor);
+  const eq = b.dataset.equip as PowerId | undefined;
+  if (eq) {
+    const at = profile.equipped.indexOf(eq);
+    if (at >= 0) profile.equipped[at] = null;
+    else {
+      const free = profile.equipped.indexOf(null);
+      profile.equipped[free >= 0 ? free : 1] = eq;
+    }
+    return renderHub();
+  }
+  const up = b.dataset.up as PowerId | undefined;
+  if (up && profile.points >= 1) {
+    profile.points--;
+    profile.upgrades[up] = (profile.upgrades[up] ?? 0) + 1;
+    renderHub();
+  }
+});
 
 function go(where: string) {
   sound.start();
   switch (where) {
-    case 'play':
-      return newGame();
+    case 'hub':
+      document.exitPointerLock?.();
+      state = 'menu';
+      $('hud').hidden = true;
+      screenStack = ['menu', 'hub'];
+      renderHub();
+      return show('hub');
     case 'back':
       screenStack.pop();
       return show(screenStack[screenStack.length - 1]);
     case 'resume':
       return resume();
-    case 'quit':
+    case 'restart':
+      return startFloor(game.level);
+    case 'next':
+      return startFloor(Math.min(game.level + 1, LAST_LEVEL));
     case 'menu':
       return toMenu();
-    case 'records':
-      renderRecords();
-    // fallthrough
+    case 'reset':
+      if (!confirm('Effacer toute la progression (étages, rangs, pouvoirs) ?')) return;
+      profile = structuredClone(NEW_PROFILE);
+      autoSeen = new Set();
+      renderHub();
+      return;
     default:
       screenStack.push(where);
       show(where);
@@ -150,30 +235,36 @@ function lock() {
   canvas.requestPointerLock?.()?.catch?.(() => {});
 }
 
-function newGame() {
-  game = new Game({ ...DIFF[settings.difficulty], seed: Date.now() % 100000 });
+function startFloor(n: number) {
+  autoEquip();
+  saveProfile();
+  game = new Game({ level: n, equipped: profile.equipped, upgrades: profile.upgrades, enemySpeed: DIFF[settings.difficulty], seed: Date.now() % 100000 });
   world.build(game);
-  startFloor(true);
-}
-
-function startFloor(first: boolean) {
-  const f = FLOORS[(game.level - 1) % FLOORS.length];
+  const f = FLOORS[(n - 1) % FLOORS.length];
+  const kind = R.FLOOR_ENEMIES[(n - 1) % R.FLOOR_ENEMIES.length][0].kind;
+  const fresh = POWER_IDS.find((p) => POWERS[p].unlock === n);
   state = 'card';
   msgT = 0.01;
+  warned10 = false;
   $('hud').hidden = true;
-  $('card-title').textContent = `Étage ${game.level} sur ${LAST_LEVEL} — ${f.name}`;
-  $('card-text').textContent = f.line;
+  $('card-title').textContent = `Étage ${n} sur ${LAST_LEVEL} — ${f.name}`;
+  $('card-text').innerHTML = `${f.line}<br><br><b>${cap(MONSTERS[kind].name)}</b> : ${MONSTERS[kind].hint}${
+    fresh ? `<br><br>Nouveau pouvoir : <b>${POWERS[fresh].name}</b>. ${POWERS[fresh].desc}` : ''
+  }`;
   show('card');
   cardAction = () => {
     yaw = targetYaw = Math.PI / 2;
     turnReq = 0;
     pitch = 0;
     powerTarget = 1;
+    powerTimer = 30 + Math.random() * 15;
     world.power = 1;
     sound.setPower(1);
-    sirenAt = first ? 3 : 6;
+    sirenAt = 4;
     apparitionAt = 35 + Math.random() * 25;
+    orbT = 0;
     play();
+    radio(n === 1 ? 'Ramasse les gélules, toutes. Après, on verra pour la pharmacie.' : 'Même chose. Toutes les gélules, puis la clé.');
   };
 }
 
@@ -206,28 +297,56 @@ function toMenu() {
   world.face.visible = false;
   $('fade').style.opacity = '0';
   document.exitPointerLock?.();
-  game = new Game({ seed: 3 });
+  game = new Game({ level: 1, seed: 3 });
   world.build(game);
   sound.resume();
   show('menu');
 }
 
-function endGame(won: boolean) {
+function finishFloor() {
+  state = 'result';
+  $('hud').hidden = true;
+  document.exitPointerLock?.();
+  const st = game.stats();
+  const r = R.rank(st);
+  const n = game.level;
+  const prev = profile.best[n];
+  const order = 'SABCD';
+  if (!prev || order.indexOf(r.letter) < order.indexOf(prev.rank) || (r.letter === prev.rank && st.time < prev.time)) profile.best[n] = { rank: r.letter, time: st.time };
+  profile.points += r.skill;
+  const before = profile.unlocked;
+  profile.unlocked = Math.max(profile.unlocked, Math.min(n + 1, LAST_LEVEL));
+  autoEquip();
+  saveProfile();
+  $('result-title').textContent = `Étage ${n} — ${FLOORS[(n - 1) % FLOORS.length].name}`;
+  $('result-rank').textContent = r.letter;
+  const line = (a: string, b: string, ok: boolean) => `<li><span>${a}</span><span style="color:${ok ? '#ff9a5c' : '#5c564d'}">${b}</span></li>`;
+  $('result-lines').innerHTML = [
+    line(`Temps ${fmt(st.time)} (objectif ${fmt(R.TARGET_TIME)})`, st.time <= R.TARGET_TIME ? '+40' : '0', st.time <= R.TARGET_TIME),
+    line('Gélule rouge', st.red ? '+10' : '0', st.red),
+    line(`Objets perdus : ${st.secrets} sur 2`, `+${Math.min(2, st.secrets) * 5}`, st.secrets > 0),
+    line(`Vies perdues : ${st.livesLost}`, st.livesLost === 0 ? '+20' : '0', st.livesLost === 0),
+    line(`Plus longue série : ${st.bestStreak}`, st.bestStreak >= R.STREAK_LIFE ? '+20' : '0', st.bestStreak >= R.STREAK_LIFE),
+    line('Points d’amélioration gagnés', `+${r.skill}`, true),
+  ].join('');
+  const fresh = POWER_IDS.find((p) => POWERS[p].unlock === n + 1);
+  $('result-text').textContent =
+    n >= LAST_LEVEL
+      ? 'Le groupe électrogène se tait. Les néons se rallument et ne s’éteignent plus. Quelqu’un descend l’escalier avec une lampe : l’équipe du matin.'
+      : profile.unlocked > before && fresh
+        ? `Nouveau pouvoir pour l’étage ${n + 1} : ${POWERS[fresh].name}.`
+        : '';
+  $('result-next').hidden = n >= LAST_LEVEL;
+  screenStack = ['result'];
+  show('result');
+}
+
+function gameOver() {
   state = 'over';
   $('hud').hidden = true;
   document.exitPointerLock?.();
-  lastWon = won;
-  const rec: Rec = { score: game.score, level: game.level, date: new Date().toLocaleDateString('fr-FR') };
-  if (rec.score > 0) records.push(rec);
-  records.sort((a, b) => b.score - a.score);
-  records.length = Math.min(records.length, 5);
-  localStorage.setItem('delestage.records', JSON.stringify(records));
-  const rank = records.indexOf(rec);
-  $('over-title').textContent = won ? 'Fin de l’alerte' : 'Garde terminée';
-  $('over-text').textContent = won
-    ? 'Le vent tombe. Les néons se rallument et ne s’éteignent plus. Quelqu’un descend l’escalier avec une lampe : l’équipe du matin.'
-    : `On t’a retrouvé à l’étage ${game.level} (${FLOORS[(game.level - 1) % FLOORS.length].name}), la lampe encore allumée.`;
-  $('over-score').textContent = `${game.score} points${rank === 0 ? ' : nouveau record' : rank > 0 ? ` : ${rank + 1}e record` : ''}.`;
+  $('over-title').textContent = 'Garde terminée';
+  $('over-text').textContent = `On t’a retrouvé à l’étage ${game.level} (${FLOORS[(game.level - 1) % FLOORS.length].name}), la lampe encore allumée.`;
   screenStack = ['over'];
   show('over');
 }
@@ -235,18 +354,21 @@ function endGame(won: boolean) {
 // --- commandes ---
 addEventListener('keydown', (e) => {
   keys.add(e.code);
-  if (e.code === 'Tab') e.preventDefault();
+  if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
   if (state === 'card' && (e.code === 'Space' || e.code === 'Enter')) return continueCard();
-  if (e.code === 'Space') e.preventDefault();
-  if (state === 'playing' && !e.repeat && settings.controls === 'simple') {
-    if (e.code === 'ArrowLeft' || e.code === 'KeyA') (turnReq = 1), (turnReqT = 3);
-    if (e.code === 'ArrowRight' || e.code === 'KeyD') (turnReq = -1), (turnReqT = 3);
-    if (e.code === 'ArrowDown' || e.code === 'KeyS') (targetYaw += Math.PI), (turnReq = 0);
-  }
-  if (state === 'playing' && e.code === 'KeyM') bigMap = !bigMap;
   if (e.code === 'KeyP' || e.code === 'Escape') {
     if (state === 'playing') pause();
     else if (state === 'paused' && e.code === 'KeyP') resume();
+  }
+  if (state !== 'playing' || e.repeat) return;
+  if (e.code === 'KeyQ') pendingPower = 0; // la touche A d'un clavier AZERTY
+  if (e.code === 'KeyE') pendingPower = 1;
+  if (e.code === 'KeyR') turnAround();
+  if (e.code === 'KeyM') bigMap = !bigMap;
+  if (settings.controls === 'simple') {
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') (turnReq = 1), (turnReqT = 3);
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') (turnReq = -1), (turnReqT = 3);
+    if (e.code === 'ArrowDown' || e.code === 'KeyS') (targetYaw += Math.PI), (turnReq = 0);
   }
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
@@ -254,6 +376,21 @@ addEventListener('blur', () => {
   keys.clear();
   pause();
 });
+function turnAround() {
+  if (settings.controls === 'simple') targetYaw += Math.PI;
+  else yaw += Math.PI;
+}
+canvas.addEventListener('mousedown', (e) => {
+  if (state !== 'playing') return;
+  if (settings.controls === 'libres' && document.pointerLockElement !== canvas) return lock();
+  if (e.button === 0) pendingPower = 0;
+  if (e.button === 2) pendingPower = 1;
+  if (e.button === 1) {
+    e.preventDefault();
+    turnAround();
+  }
+});
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 $('card').addEventListener('click', () => continueCard());
 function continueCard() {
   if (state !== 'card' || !cardAction) return;
@@ -262,12 +399,9 @@ function continueCard() {
   sound.start();
   a();
 }
-canvas.addEventListener('click', () => {
-  if (state === 'playing' && document.pointerLockElement !== canvas) lock();
-});
 document.addEventListener('pointerlockchange', () => {
   // Échap libère la souris : on met en pause
-  if (document.pointerLockElement !== canvas && state === 'playing') pause();
+  if (document.pointerLockElement !== canvas && state === 'playing' && settings.controls === 'libres') pause();
 });
 addEventListener('mousemove', (e) => {
   if (state !== 'playing' || document.pointerLockElement !== canvas) return;
@@ -283,7 +417,6 @@ function facing(a = yaw): number {
 
 // --- cartes : la petite en bas à droite, la grande avec M (ou Tab maintenu) ---
 let bigMap = false;
-const EYES = ['#ff4d1a', '#56ff7a', '#bfe3ff', '#ffd23a'];
 function paintMap(cv: HTMLCanvasElement, s: number) {
   const c = cv.getContext('2d')!;
   const g = game.grid;
@@ -295,8 +428,8 @@ function paintMap(cv: HTMLCanvasElement, s: number) {
       if (ch === '#') {
         c.fillStyle = '#3d362e';
         c.fillRect(x * s, y * s, s, s);
-      } else if (ch === '-') {
-        c.fillStyle = '#7b7f80';
+      } else if (ch === '-' && game.act === 1) {
+        c.fillStyle = '#ff6a1e';
         c.fillRect(x * s, y * s + s / 2 - 1, s, 2);
       }
       const k = game.crumbs[y * g.w + x];
@@ -304,33 +437,32 @@ function paintMap(cv: HTMLCanvasElement, s: number) {
         c.fillStyle = '#ff8a2a';
         const r = Math.max(1, s / 6);
         c.fillRect(x * s + s / 2 - r, y * s + s / 2 - r, r * 2, r * 2);
-      } else if (k === 2) {
-        c.fillStyle = '#ff2a10';
+      } else if (k) {
+        c.fillStyle = k === 3 ? '#ff2020' : '#ff6a1e';
         c.beginPath();
-        c.arc(x * s + s / 2, y * s + s / 2, s / 3.5, 0, Math.PI * 2);
+        c.arc(x * s + s / 2, y * s + s / 2, s / 3, 0, Math.PI * 2);
         c.fill();
       }
     }
-  if (game.bonus.active) {
-    c.strokeStyle = '#fff';
-    c.lineWidth = 1.5;
-    c.strokeRect(g.player.x * s + 2, g.player.y * s + 2, s - 4, s - 4);
+  const blink = Math.floor(time * 3) % 2 === 0;
+  if (game.act === 2 && blink) {
+    c.fillStyle = '#ffd27a';
+    c.fillRect(game.key.x * s + 2, game.key.y * s + 2, s - 4, s - 4);
   }
-  if (game.radar.active && Math.floor(time * 3) % 2 === 0) {
-    c.fillStyle = '#4fb0ff';
-    c.fillRect(game.radar.x * s + 1, game.radar.y * s + 1, s - 2, s - 2);
+  if (game.act === 3 && blink) {
+    c.fillStyle = '#5cff8a';
+    c.fillRect(g.player.x * s + 1, g.player.y * s + 1, s - 2, s - 2);
   }
-  // les ennemis, seulement grâce au talkie
-  if (game.reveal > 0 && (game.reveal > 2 || Math.floor(time * 6) % 2 === 0)) {
-    game.ghosts.forEach((gh, i) => {
-      if (gh.mode === 'house') return;
-      const q = game.ghostPos(gh);
-      c.fillStyle = gh.frightened ? '#e8e2d4' : gh.mode === 'eyes' ? '#666' : EYES[i];
+  // les monstres, seulement quand la sécurité les voit
+  if (game.reveal > 0 && (game.reveal > 2 || blink))
+    for (const e of game.enemies) {
+      if (e.fake) continue;
+      const q = game.enemyPos(e);
+      c.fillStyle = e.kind === 'disj' ? '#ffb030' : e.stun > 0 ? '#e8e2d4' : '#ff3a2a';
       c.beginPath();
       c.arc(q.x * s, q.y * s, Math.max(2.5, s / 3), 0, Math.PI * 2);
       c.fill();
-    });
-  }
+    }
   c.translate(game.player.x * s, game.player.y * s);
   c.rotate(-yaw);
   c.fillStyle = '#e4dccb';
@@ -350,9 +482,6 @@ function drawMap() {
   small.hidden = !settings.map || showBig;
   if (showBig) paintMap(big, 20);
   else if (settings.map) paintMap(small, 9);
-  const note = $('radar-note');
-  note.hidden = game.reveal <= 0 || showBig || !settings.map;
-  note.textContent = `Talkie : ${Math.ceil(game.reveal)} s`;
 }
 
 // --- apparitions ---
@@ -388,47 +517,80 @@ function handle(e: GameEvent) {
       world.eatCrumb(e.i);
       world.burstAt(tileX(e.i), 0.12, tileZ(e.i), 10, 0xff8a2a, { speed: 0.9, up: 1.2, life: 0.5, gravity: 4 });
       sound.crumb();
+      if (!warned10 && game.crumbsLeft <= 10 && game.act === 1) {
+        warned10 = true;
+        radio('Plus que dix. La flèche en haut de l’écran te montre la plus proche.');
+      }
       break;
-    case 'flare':
+    case 'orb':
       world.eatCrumb(e.i);
       world.burstAt(tileX(e.i), 0.3, tileZ(e.i), 70, 0xff4a14, { speed: 2.5, up: 1.4, life: 0.9, gravity: 5 });
       sound.flare();
-      if (e.seconds > 0) message('La fusée crache sa lumière rouge. Ils reculent.');
+      orbT = R.ORB_STUN;
+      message('La fusée crache sa lumière rouge. Ils sont aveuglés quinze secondes.');
       break;
-    case 'frightEnd':
-      sound.frightEnd();
+    case 'red':
+      world.eatCrumb(e.i);
+      sound.radio();
+      radio('Je t’ai remis les caméras. Je te les montre, une minute. Profites-en.');
       break;
-    case 'eat': {
-      const q = game.ghostPos(game.ghosts[e.id]);
-      world.burstAt(q.x * TILE, 1.2, q.y * TILE, 90, 0xe8dcc8, { speed: 1.6, up: 0.9, life: 1.6, gravity: -0.6, spread: 0.8 });
-      world.burstAt(q.x * TILE, 1.0, q.y * TILE, 50, 0xff5a1a, { speed: 2.2, up: 1, life: 0.7, gravity: 5, spread: 0.5 });
-      sound.eat();
-      message(`${GHOSTS[e.id].name[0].toUpperCase() + GHOSTS[e.id].name.slice(1)} retourne à la morgue. +${e.points}`);
-      break;
-    }
-    case 'mode':
-      powerTarget = e.chase ? 0 : 1;
-      flickerTime = e.chase ? 0.9 : 1.2;
-      if (e.chase) {
-        sound.powerCut();
-        world.sparkLamps(game.player.x * TILE, game.player.y * TILE);
-        message('Le courant saute.');
-      } else {
-        sound.powerOn();
-        message('Le groupe électrogène repart.');
-      }
-      break;
-    case 'bonusSpawn':
-      sound.bonusSpawn();
-      message('Quelque chose grésille là où tu es entré.');
-      break;
-    case 'bonusEat':
+    case 'secret':
       sound.bonusEat();
-      message(`Tu ramasses ${e.name}. +${e.value}`);
+      message(`Tu ramasses ${e.name}.`);
       break;
-    case 'extraLife':
+    case 'streakLife':
       sound.extraLife();
-      message('Une vie de plus.');
+      message(`${R.STREAK_LIFE} gélules sans tomber : une vie de plus.`);
+      break;
+    case 'frenzy':
+      sound.frenzy();
+      powerTarget = 0;
+      flickerTime = 1.2;
+      sound.powerCut();
+      world.sparkLamps(game.player.x * TILE, game.player.y * TILE);
+      radio('La grille de la pharmacie est ouverte. Eux aussi ont entendu. Prends la clé, vite.');
+      break;
+    case 'key':
+      sound.key();
+      radio(game.level >= 2 ? 'Tu as la clé ? Alors cours. Le Disjoncteur est réveillé. Ascenseur, colonne verte.' : 'La clé. File à l’ascenseur, la colonne verte, là où tu es entré.');
+      break;
+    case 'disj':
+      flickerTime = 1.5;
+      break;
+    case 'clear':
+      clearT = 0;
+      sound.elevator();
+      message('Les portes de l’ascenseur se referment.');
+      break;
+    case 'wake':
+      sound.shriek(e.id);
+      break;
+    case 'cough':
+      sound.coughAt(e.id);
+      break;
+    case 'teleport':
+      sound.whisper(Math.random() * 2 - 1);
+      break;
+    case 'throw':
+      sound.throwAt(e.id);
+      break;
+    case 'hit':
+      sound.hit();
+      break;
+    case 'power':
+      sound.power(e.id);
+      if (e.id === 'flash') {
+        $('fade').style.background = '#fff';
+        $('fade').style.opacity = '0.8';
+        setTimeout(() => ($('fade').style.opacity = '0'), 120);
+      }
+      if (e.id === 'cameras') radio('Caméras. Ceux en rouge sont les vrais.');
+      break;
+    case 'magnet':
+      for (const i of e.i) {
+        world.eatCrumb(i);
+        world.burstAt(tileX(i), 0.3, tileZ(i), 4, 0x7fb8ff, { speed: 0.6, up: 1.5, life: 0.5, gravity: 2 });
+      }
       break;
     case 'death':
       dyingT = 0;
@@ -438,43 +600,64 @@ function handle(e: GameEvent) {
         world.face.scale.setScalar(0.4);
       }
       break;
-    case 'radarSpawn':
-      sound.bonusSpawn();
-      message('Un talkie grésille quelque part sur l\u2019étage. Il clignote en bleu sur la carte.');
-      break;
-    case 'radarTake':
-      sound.radio();
-      message('La sécurité te lit les caméras : les quatre sont sur ta carte.');
-      break;
-    case 'radarGone':
-      message('Le talkie s\u2019est tu.');
-      break;
-    case 'clear':
-      clearT = 0;
-      sound.levelClear();
-      message('Plus une gélule par terre. L’ascenseur de service se remet à ronronner.');
-      break;
   }
 }
 
 function updateHud() {
   $('hud-floor').textContent = `Étage ${game.level} — ${FLOORS[(game.level - 1) % FLOORS.length].name}`;
-  $('hud-score').textContent = `${game.score}`;
-  $('hud-best').textContent = `Record ${Math.max(best(), game.score)}`;
+  $('hud-objective').textContent =
+    game.act === 1 ? 'Ramasse toutes les gélules' : game.act === 2 ? 'Prends la clé dans la pharmacie' : 'Rejoins l’ascenseur (colonne verte)';
+  $('hud-time').textContent = fmt(game.time);
   $('hud-lives').textContent = '●'.repeat(Math.max(0, game.lives));
   $('hud-pills').textContent = `${game.crumbsLeft} gélules`;
-  $('flare-bar').style.opacity = game.fright > 0 ? '1' : '0';
-  $('flare-fill').style.width = `${game.frightLen ? (100 * game.fright) / game.frightLen : 0}%`;
-  $('ready').textContent = game.phase === 'ready' ? 'Prêt' : '';
-  $('lock-hint').hidden = settings.controls === 'simple' || document.pointerLockElement === canvas;
-  const st = game.player.stamina / 3;
+  $('hud-streak').textContent = game.streak >= 10 ? `série ${game.streak}` : '';
+  for (const k of [0, 1]) {
+    const pw = game.powers[k];
+    const el = $(`slot${k}`);
+    el.classList.toggle('empty', !pw);
+    (el.querySelector('.name') as HTMLElement).textContent = pw ? POWERS[pw.id].name : '—';
+    if (!pw) continue;
+    const max = POWERS[pw.id].cd[profile.upgrades[pw.id] ?? 0];
+    (el.querySelector('.cool') as HTMLElement).style.width = `${(100 * pw.cd) / max}%`;
+    el.classList.toggle('ready', pw.cd <= 0);
+    el.classList.toggle('active', pw.active > 0);
+  }
+  const st = game.player.stamina / R.STAMINA;
   $('run-bar').style.opacity = st < 0.99 ? '1' : '0';
   $('run-fill').style.width = `${st * 100}%`;
+  $('reveal-note').hidden = game.reveal <= 0;
+  $('reveal-note').textContent = `Caméras : ${Math.ceil(game.reveal)} s`;
+  $('ready').textContent = game.phase === 'ready' ? 'Prêt' : '';
+  $('lock-hint').hidden = settings.controls === 'simple' || document.pointerLockElement === canvas;
+  $('stun-veil').style.opacity = game.player.stun > 0 ? '1' : '0';
+  // flèche : la gélule la plus proche quand il en reste peu, la clé, puis l'ascenseur
+  let goal: { x: number; y: number } | null = null;
+  if (game.act === 2) goal = game.key;
+  else if (game.act === 3) goal = game.grid.player;
+  else if (game.crumbsLeft <= 10) {
+    let best = Infinity;
+    game.crumbs.forEach((c, i) => {
+      if (!c) return;
+      const x = i % game.grid.w;
+      const y = Math.floor(i / game.grid.w);
+      const d = game.dist(x + 0.5, y + 0.5, game.player.x, game.player.y);
+      if (d < best) {
+        best = d;
+        goal = { x, y };
+      }
+    });
+  }
+  const arrow = $('arrow');
+  arrow.hidden = !goal;
+  if (goal) {
+    const g2: { x: number; y: number } = goal;
+    const ang = Math.atan2(-(g2.x + 0.5 - game.player.x), -(g2.y + 0.5 - game.player.y));
+    arrow.style.transform = `rotate(${-(ang - yaw)}rad)`;
+  }
 }
 
 // --- boucle ---
 let last = performance.now();
-let time = 0;
 world.renderer.setAnimationLoop(() => {
   const now = performance.now();
   const dt = Math.min((now - last) / 1000, 0.1);
@@ -483,15 +666,16 @@ world.renderer.setAnimationLoop(() => {
   if (canvas.width !== Math.floor(innerWidth * world.renderer.getPixelRatio())) world.resize(innerWidth, innerHeight);
 
   if (state === 'playing') frame(dt);
-  else if (state === 'menu' || state === 'card' || state === 'over') {
+  else if (state === 'menu' || state === 'card' || state === 'over' || state === 'result') {
     // le couloir derrière les menus
     yaw += dt * 0.05;
-    world.power = state === 'over' && lastWon ? 1 : 0.15 + (Math.random() < 0.02 ? 0.5 : 0);
+    world.power = state === 'result' && game.level >= LAST_LEVEL ? 1 : 0.15 + (Math.random() < 0.02 ? 0.5 : 0);
     world.update(game, dt, time, { flicker: 0, frightLeft: 0 });
     world.camera.rotation.set(0, yaw, 0);
     world.setFx({ aberration: 0.002, grain: 0.035, warp: 0, tintAmount: 0, time });
   }
   if (msgT > 0 && (msgT -= dt) <= 0) $('msg').style.opacity = '0';
+  if (radioT > 0 && (radioT -= dt) <= 0) $('radio').style.opacity = '0';
   world.render();
 });
 
@@ -501,14 +685,14 @@ function frame(dt: number) {
   let my = 0;
   const sprint = keys.has('Space') || keys.has('ShiftLeft') || keys.has('ShiftRight');
   if (settings.controls === 'simple') {
-    // comme dans Pac-Man : on avance dans le couloir, le virage demandé se prend au prochain croisement
+    // le virage demandé se prend au prochain croisement
     const fwd = keys.has('ArrowUp') || keys.has('KeyW');
     if (turnReq) {
       const want = facing(targetYaw + (turnReq * Math.PI) / 2);
       const t = game.playerTile();
       const d = facing(targetYaw);
       const along = DX[d] !== 0 ? game.player.x - t.x - 0.5 : game.player.y - t.y - 0.5;
-      const ahead = along * (DX[d] + DY[d]); // > 0 : déjà passé le milieu de la case
+      const ahead = along * (DX[d] + DY[d]);
       if (!fwd || (game.open(t.x + DX[want], t.y + DY[want]) && ahead > -0.4 && ahead < 0.25)) {
         targetYaw += (turnReq * Math.PI) / 2;
         turnReq = 0;
@@ -531,8 +715,11 @@ function frame(dt: number) {
     mx = fwd * fx + side * -fy;
     my = fwd * fy + side * fx;
   }
+  const aspect = innerWidth / innerHeight;
+  const hfov = 2 * Math.atan(Math.tan((world.camera.fov * Math.PI) / 360) * aspect);
   const before = { x: game.player.x, y: game.player.y };
-  game.update(dt, { mx, my, face: facing(targetYaw), sprint });
+  game.update(dt, { mx, my, yaw, hfov, sprint, power: pendingPower });
+  pendingPower = undefined;
   for (const e of game.events) handle(e);
   const moved = Math.hypot(game.player.x - before.x, game.player.y - before.y);
   if (moved < 1) {
@@ -544,18 +731,30 @@ function frame(dt: number) {
     sound.step();
   }
 
-  // menace : l'ennemi actif le plus proche
+  // menace : le monstre éveillé le plus proche
   let nearest = 99;
-  for (const g of game.ghosts) {
-    if (g.mode !== 'active' || g.frightened) continue;
-    const q = game.ghostPos(g);
-    let dx = Math.abs(q.x - game.player.x);
-    dx = Math.min(dx, game.grid.w - dx);
-    nearest = Math.min(nearest, Math.hypot(dx, q.y - game.player.y));
+  for (const e of game.enemies) {
+    if (e.fake || e.stun > 0 || e.state === 'dormant') continue;
+    const q = game.enemyPos(e);
+    nearest = Math.min(nearest, game.dist(q.x, q.y, game.player.x, game.player.y));
   }
   const threat = Math.max(0, Math.min(1, 1 - nearest / 9));
 
-  // lumière
+  // lumière : délestages pendant l'acte 1, noir et alarme ensuite
+  if (game.phase === 'play' && game.act === 1 && (powerTimer -= dt) <= 0) {
+    powerTarget = powerTarget ? 0 : 1;
+    powerTimer = powerTarget ? 30 + Math.random() * 15 : 12 + Math.random() * 8;
+    flickerTime = powerTarget ? 1.2 : 0.9;
+    if (powerTarget) {
+      sound.powerOn();
+      message('Le groupe électrogène repart.');
+    } else {
+      sound.powerCut();
+      world.sparkLamps(game.player.x * TILE, game.player.y * TILE);
+      message('Le courant saute.');
+    }
+  }
+  if (game.act >= 2) powerTarget = 0;
   if (game.phase === 'play' || game.phase === 'ready') {
     if (flickerTime > 0) {
       flickerTime -= dt;
@@ -573,26 +772,27 @@ function frame(dt: number) {
   } else world.lightning = 0;
   if (game.phase === 'play' && (sirenAt -= dt) <= 0) {
     sound.siren();
-    sirenAt = 80 + Math.random() * 60;
+    sirenAt = game.act === 3 ? 14 : 80 + Math.random() * 60;
   }
-  if (settings.scares === 'normal' && game.phase === 'play' && game.chase && (apparitionAt -= dt) <= 0)
+  if (settings.scares === 'normal' && game.phase === 'play' && powerTarget === 0 && (apparitionAt -= dt) <= 0)
     apparitionAt = tryApparition() ? 40 + Math.random() * 40 : 3;
   if (phantomT > 0 && (phantomT -= dt) <= 0) world.phantom.group.visible = false;
+  if (orbT > 0) orbT = Math.max(0, orbT - dt);
 
   const flicker = Math.max(flickerTime > 0 ? 0.5 : 0, threat > 0.55 ? (threat - 0.55) * 0.6 : 0);
-  world.update(game, dt, time, { flicker, frightLeft: game.fright });
-  // l'image elle-même a peur : aberration et torsion quand l'un d'eux approche, rouge à la mort
+  world.update(game, dt, time, { flicker, frightLeft: orbT });
   const dying = game.phase === 'dying' ? Math.min(1, dyingT * 2) : 0;
+  const alarm = game.act >= 2 ? 0.1 + 0.08 * Math.sin(time * (game.act === 3 ? 6 : 2.5)) : 0;
   world.setFx({
-    aberration: 0.0015 + threat * threat * 0.02 + (flickerTime > 0 ? 0.008 : 0) + dying * 0.03,
+    aberration: 0.0015 + threat * threat * 0.02 + (flickerTime > 0 ? 0.008 : 0) + dying * 0.03 + (game.player.stun > 0 ? 0.02 : 0),
     grain: 0.03 + threat * 0.05 + (1 - world.power) * 0.02,
-    warp: threat > 0.6 ? (threat - 0.6) * 1.2 : 0,
-    tintAmount: dying * 0.6 + (game.fright > 0 ? 0.12 : 0),
-    tint: game.phase === 'dying' ? 0x9a0a00 : 0xff5a20,
+    warp: Math.max(threat > 0.6 ? (threat - 0.6) * 1.2 : 0, game.player.stun > 0 ? 0.6 : 0),
+    tintAmount: dying * 0.6 + alarm + (orbT > 0 ? 0.1 : 0),
+    tint: game.phase === 'dying' || game.act >= 2 ? 0x9a0a00 : 0xff5a20,
     time,
   });
-  // course : le champ de vision s'ouvre un peu
-  const fovTarget = settings.fov + (game.player.running ? 7 : 0);
+  // course et adrénaline : le champ de vision s'ouvre
+  const fovTarget = settings.fov + (game.player.running ? 7 : 0) + (game.active('adrenaline') ? 8 : 0);
   if (Math.abs(world.camera.fov - fovTarget) > 0.05) {
     world.camera.fov += (fovTarget - world.camera.fov) * Math.min(1, dt * 6);
     world.camera.updateProjectionMatrix();
@@ -605,12 +805,12 @@ function frame(dt: number) {
 
   sound.update(
     { x: game.player.x * TILE, z: game.player.y * TILE, yaw },
-    game.ghosts.map((g) => {
-      const q = game.ghostPos(g);
-      return { x: q.x * TILE, z: q.y * TILE, mode: g.mode, frightened: g.frightened };
+    game.enemies.map((e) => {
+      const q = game.enemyPos(e);
+      return { x: q.x * TILE, z: q.y * TILE, kind: e.kind, state: e.state, stun: e.stun > 0, fake: e.fake, moving: e.state !== 'dormant' && !(e.kind === 'echo' && e.seen) };
     }),
     threat,
-    game.fright,
+    orbT,
   );
 
   // mort
@@ -618,7 +818,6 @@ function frame(dt: number) {
     dyingT += dt;
     const killer = world.creatures[game.killer];
     if (killer && dyingT < 1.4) {
-      // l'ennemi se plante devant toi
       const ax = -Math.sin(yaw);
       const az = -Math.cos(yaw);
       killer.group.position.set(world.camera.position.x + ax * 0.9, -0.35, world.camera.position.z + az * 0.9);
@@ -634,22 +833,18 @@ function frame(dt: number) {
     $('fade').style.opacity = String(Math.min(1, dyingT / 1.6));
     if (dyingT > 2.2) {
       world.face.visible = false;
+      const killerKind = game.enemies[game.killer]?.kind ?? 'roue';
       game.afterDeath();
-      if ((game.phase as string) === 'over') {
-        $('fade').style.opacity = '0';
-        return endGame(false);
-      }
-      powerTarget = 1;
-      world.power = 1;
-      sound.setPower(1);
+      $('fade').style.opacity = '0';
+      if ((game.phase as string) === 'over') return gameOver();
       yaw = targetYaw = Math.PI / 2;
       turnReq = 0;
       pitch = 0;
+      orbT = 0;
       state = 'card';
       $('hud').hidden = true;
-      $('fade').style.opacity = '0';
       $('card-title').textContent = game.lives > 1 ? `Il te reste ${game.lives} vies` : 'Dernière vie';
-      $('card-text').textContent = `${GHOSTS[game.killer >= 0 ? game.killer : 0].name[0].toUpperCase() + GHOSTS[game.killer >= 0 ? game.killer : 0].name.slice(1)} t’a eu. Les gélules ramassées le restent.`;
+      $('card-text').textContent = `${cap(MONSTERS[killerKind].name)} t’a eu. Tu repars ${game.act === 1 ? 'de l’ascenseur' : 'de la porte de la pharmacie'} ; les gélules ramassées le restent.`;
       show('card');
       cardAction = play;
     }
@@ -659,14 +854,11 @@ function frame(dt: number) {
   if (game.phase === 'clear') {
     clearT += dt;
     world.power = 1;
+    $('fade').style.background = '#000';
+    $('fade').style.opacity = String(Math.min(1, clearT / 2));
     if (clearT > 2.5) {
-      if (game.level >= LAST_LEVEL) {
-        game.nextLevel();
-        return endGame(true);
-      }
-      game.nextLevel();
-      world.build(game);
-      startFloor(false);
+      $('fade').style.opacity = '0';
+      return finishFloor();
     }
   }
 
@@ -689,11 +881,19 @@ world.resize(innerWidth, innerHeight);
   get state() {
     return state;
   },
+  get profile() {
+    return profile;
+  },
   setView(y: number, p = 0) {
     yaw = targetYaw = y;
     pitch = p;
   },
   keys,
+  startFloor,
+  usePower(k: number) {
+    pendingPower = k;
+  },
+  continueCard,
   // fait avancer le jeu pas à pas (essais sans fenêtre visible)
   advance(seconds: number) {
     for (let t = 0; t < seconds && state === 'playing'; t += 1 / 30) {

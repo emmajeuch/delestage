@@ -14,6 +14,24 @@ npm.cmd run dev
 
 Puis ouvre http://localhost:5191 dans Chrome. Mets un casque : on repère les ennemis à l'oreille.
 
+## Version 4 (8/12) : le gameplay façon Dark Deception
+
+Étude dans `replica/dark-deception.md`, règles dans `design/cahier-v4.md`.
+
+- Chaque étage se joue en trois temps : ramasser toutes les gélules ; la grille de la pharmacie s'ouvre et les monstres deviennent fous ; prendre la clé, puis courir à l'ascenseur (colonne verte). À partir de l'étage 2, la clé réveille le Disjoncteur, qui flotte vers toi sans jamais s'arrêter.
+- Un genre de monstre par étage : la Roue (3, chemin le plus court), la Toux (tousse puis réapparaît devant toi), l'Écho (bouge seulement quand tu ne le regardes pas), les Draps (tas de linge, certains faux, crachent du linge qui fige), le Bip (invisible, attiré par ta course, lance des pilules).
+- Pouvoirs, deux équipés (clic gauche / A, clic droit / E) : Adrénaline (étage 2), Flash (3), Caméras (4), Aimant (5). Demi-tour : R ou clic du milieu.
+- Fusées : tous les monstres aveuglés 15 s. Gélule rouge : monstres visibles une minute. Deux objets perdus par étage. 100 gélules sans mourir : une vie.
+- Mort : retour au dernier point de passage, les gélules prises le restent. Rang S à D en fin d'étage, points pour améliorer les pouvoirs dans la salle de garde (menu → Jouer). La progression est gardée dans le navigateur.
+
+À tester :
+
+- [ ] Menu → Jouer → salle de garde → Étage 1. La grille s'ouvre à la dernière gélule, la clé brille dans la pharmacie, l'ascenseur s'allume en vert.
+- [ ] Les monstres de chaque étage se comportent comme décrit sur la carte d'entrée.
+- [ ] Les pouvoirs se déclenchent, la jauge de recharge se vide puis se remplit.
+- [ ] L'écran du rang, puis l'étage suivant ; amélioration d'un pouvoir dans la salle de garde.
+- [ ] La difficulté : trop dur ou trop facile, étage par étage ?
+
 ## Version 3 (2/12), plus réaliste
 
 - Les commandes d'avant reviennent par défaut : la souris pour regarder (clique d'abord dans le jeu), ZQSD ou les flèches pour marcher, Espace pour courir. Les commandes simples restent dans Réglages → Commandes.

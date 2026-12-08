@@ -682,6 +682,91 @@ def grille():
     return r
 
 
+# ---------------------------------------------------------------- les Draps et le Disjoncteur (v4)
+M['linge'] = mat('Linge', (0.62, 0.62, 0.58), 0, 0.95, vcol=True)
+M['tableau'] = mat('Tableau', (0.22, 0.23, 0.22), 0.5, 0.45)
+M['voyant'] = mat('Voyant', (1.0, 0.35, 0.05), 0, 0.4, (1.0, 0.3, 0.05), 5)
+M['cable'] = mat('Cable', (0.03, 0.03, 0.03), 0, 0.5)
+M['cuivre'] = mat('Cuivre', (0.72, 0.42, 0.25), 1, 0.35)
+
+
+def drap():
+    """Un drap d'hôpital jeté sur une silhouette penchée : plis, ourlet qui traîne, deux trous sombres."""
+    r = vide('Drap')
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=False, segments=28, radius1=0.55, radius2=0.08, depth=1.75)
+    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=3, use_grid_fill=False)
+    col = bm.loops.layers.color.new('Col')
+    for v in bm.verts:
+        h = (v.co.z + 0.875) / 1.75  # 0 en bas, 1 en haut
+        # tête ronde en haut, épaules, plis verticaux qui s'élargissent vers le bas
+        ang = math.atan2(v.co.y, v.co.x)
+        pli = math.sin(ang * 9 + noise.noise(v.co * 3) * 2) * 0.05 * (1 - h)
+        rayon = Vector((v.co.x, v.co.y, 0)).length
+        if rayon > 1e-4:
+            k = (rayon + pli + noise.noise(v.co * 6) * 0.03) / rayon
+            if h > 0.78:  # la tête
+                k *= 1.0 + (h - 0.78) * 1.6
+            v.co.x *= k
+            v.co.y *= k
+        v.co.y -= h * h * 0.25  # penché vers l'avant
+        if h < 0.05:
+            v.co.z -= noise.noise(v.co * 4) * 0.06 + 0.02  # l'ourlet traîne
+    for f in bm.faces:
+        for l in f.loops:
+            hh = (l.vert.co.z + 0.9) / 1.8
+            k = 0.45 + 0.5 * hh + 0.1 * noise.noise(l.vert.co * 5)
+            l[col] = (k, k * 0.97, k * 0.9, 1)
+    o = depuis_bm('Drap_toile', bm, M['linge'], r)
+    o.location = (0, 0, 0.9)
+    sol = o.modifiers.new('epaisseur', 'SOLIDIFY')
+    sol.thickness = 0.015
+    lisse(o)
+    for sx in (-1, 1):
+        sphere(f'Drap_trou{sx}', 0.035, (sx * 0.06, -0.42, 1.62), M['noir'], r, (1, 0.4, 1.3), 10)
+        sphere(f'Oeil{"G" if sx < 0 else "D"}', 0.012, (sx * 0.06, -0.415, 1.62), M['oeil'], r, segs=8)
+    return r
+
+
+def disjoncteur():
+    """Le Disjoncteur : un torse d'armoire électrique qui flotte, des bras trop longs, des câbles à la place des jambes."""
+    r = vide('Disjoncteur')
+    boite('Dj_armoire', (0.7, 0.42, 1.05), (0, 0, 1.75), M['tableau'], r, biseau=0.03)
+    boite('Dj_porte', (0.6, 0.02, 0.92), (0, -0.215, 1.75), M['metal_peint'], r, rot=(0, 0, -0.35))
+    for i in range(4):
+        for j in range(5):
+            boite(f'Dj_inter{i}{j}', (0.06, 0.05, 0.11), (-0.22 + i * 0.15, -0.2, 2.1 - j * 0.17), M['noir'], r)
+            if (i * 5 + j) % 3 == 0:
+                sphere(f'Dj_voyant{i}{j}', 0.018, (-0.22 + i * 0.15, -0.23, 2.15 - j * 0.17), M['voyant'], r, segs=8)
+    # tête : une cage de lampe de chantier, deux voyants pour yeux
+    cyl('Dj_cou', 0.06, 0.25, (0, -0.02, 2.38), M['cuivre'], r, segs=10)
+    sphere('Dj_cage', 0.2, (0, -0.06, 2.62), M['cable'], r, (1, 1, 1.15), 12)
+    for sx in (-1, 1):
+        sphere(f'Oeil{"G" if sx < 0 else "D"}', 0.035, (sx * 0.08, -0.23, 2.64), M['oeil'], r, segs=10)
+    # bras : câbles gainés, mains en griffes de cuivre
+    for sx in (-1, 1):
+        epaule = Vector((sx * 0.42, 0, 2.15))
+        coude = Vector((sx * 0.62, -0.25, 1.45))
+        poignet = Vector((sx * 0.55, -0.45, 0.75))
+        tube(f'Dj_bras{sx}', epaule, coude, 0.05, M['cable'], r)
+        tube(f'Dj_avbras{sx}', coude, poignet, 0.04, M['cable'], r)
+        for k in range(4):
+            a = (k - 1.5) * 0.35
+            tube(f'Dj_griffe{sx}{k}', poignet, poignet + Vector((sx * 0.05 + math.sin(a) * 0.08, -0.12, -0.28)), 0.012, M['cuivre'], r)
+    # câbles qui pendent sous l'armoire
+    for k in range(9):
+        a = k * 2 * math.pi / 9
+        dep = Vector((math.cos(a) * 0.25, math.sin(a) * 0.15, 1.22))
+        mil = dep + Vector((math.cos(a) * 0.15, math.sin(a) * 0.1, -0.5))
+        fin = mil + Vector((math.cos(a * 2) * 0.1, 0.1, -0.45 - (k % 3) * 0.12))
+        tube(f'Dj_cable{k}a', dep, mil, 0.025, M['cable'], r)
+        tube(f'Dj_cable{k}b', mil, fin, 0.02, M['cable'], r)
+        sphere(f'Dj_cosse{k}', 0.03, fin, M['cuivre'], r, segs=6)
+    return r
+
+
+drap()
+disjoncteur()
 porte_chambre()
 extincteur()
 horloge()

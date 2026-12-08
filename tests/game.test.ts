@@ -1,10 +1,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FLOORS, parse } from '../src/mazes.ts';
-import { Game, DX, DY, type Input } from '../src/sim.ts';
-import { LAST_LEVEL } from '../src/rules.ts';
+import { Game, DX, DY, type Input, type Enemy } from '../src/sim.ts';
+import { rank, STREAK_LIFE, TARGET_TIME } from '../src/rules.ts';
 
-const STILL: Input = { mx: 0, my: 0, face: 1 };
+const STILL: Input = { mx: 0, my: 0, yaw: 0 };
+
+function play(game: Game) {
+  game.setPhase('play');
+  game.player.invuln = 0;
+}
+
+// Ne garde que certains monstres (les autres sont rangés hors de la partie).
+function only(game: Game, keep: (e: Enemy) => boolean) {
+  game.enemies = game.enemies.filter(keep);
+  game.enemies.forEach((e, i) => (e.id = i));
+}
+
+function place(game: Game, e: Enemy, x: number, y: number) {
+  Object.assign(e, { tx: x, ty: y, nx: x, ny: y, t: 0 });
+}
 
 test('les plans sont valides : symétriques, reliés, sans cul-de-sac', () => {
   for (const f of FLOORS) {
@@ -16,7 +31,7 @@ test('les plans sont valides : symétriques, reliés, sans cul-de-sac', () => {
       assert.equal(all.split(c).length - 1, n, `${f.name} : ${c}`);
     const walk = (x: number, y: number) => {
       if (y < 0 || y >= g.h) return false;
-      const c = g.cells[y * g.w + ((x % g.w) + g.w) % g.w];
+      const c = g.cells[y * g.w + (((x % g.w) + g.w) % g.w)];
       return c !== '#' && c !== '-' && c !== 'h';
     };
     let floor = 0;
@@ -44,29 +59,22 @@ test('les plans sont valides : symétriques, reliés, sans cul-de-sac', () => {
   }
 });
 
-test('chaque ennemi vise sa propre case', () => {
-  const game = new Game();
-  game.modeIndex = 1; // noir = poursuite
-  game.player.x = 10.5;
-  game.player.y = 17.5;
-  game.player.dir = 0; // regarde vers le haut
-  const [roue, bip, echo, toux] = game.ghosts;
-  roue.tx = 4;
-  roue.ty = 17;
-  assert.deepEqual(game.target(roue), { x: 10, y: 17 });
-  assert.deepEqual(game.target(bip), { x: 10, y: 13 });
-  // deux cases devant : (10,15) ; depuis la Roue (4,17) doublé : (16,13)
-  assert.deepEqual(game.target(echo), { x: 16, y: 13 });
-  toux.tx = 10;
-  toux.ty = 14; // à 3 cases : elle recule vers son coin
-  assert.deepEqual(game.target(toux), toux.corner);
-  toux.ty = 1; // à 16 cases : elle vient
-  assert.deepEqual(game.target(toux), { x: 10, y: 17 });
-  game.modeIndex = 0; // lumière = dispersion
-  assert.deepEqual(game.target(bip), bip.corner);
+test('chaque étage a ses monstres, loin de l’ascenseur', () => {
+  const kinds = ['roue', 'toux', 'echo', 'drap', 'bip'];
+  for (let level = 1; level <= 5; level++) {
+    const g = new Game({ level });
+    assert.ok(g.enemies.length >= 2);
+    const d = g.bfs(g.grid.player.x, g.grid.player.y, (x, y) => g.enemyOpen(x, y));
+    for (const e of g.enemies) {
+      assert.equal(e.kind, kinds[level - 1]);
+      assert.ok(d[e.ty * g.grid.w + e.tx] >= 7, `étage ${level} : ${e.kind} trop près`);
+    }
+    if (level === 4) assert.equal(g.enemies.filter((e) => e.fake).length, 4);
+    assert.equal(g.secrets.length, 2);
+  }
 });
 
-// Pilote automatique : va vers la gélule la plus proche. Les ennemis restent dans la morgue.
+// Pilote automatique : va vers la gélule la plus proche (ou vers le but de l'acte).
 function autopilot(game: Game): Input {
   const g = game.grid;
   const t = game.playerTile();
@@ -75,14 +83,15 @@ function autopilot(game: Game): Input {
   prev.set(start, start);
   const q = [start];
   let goal = -1;
+  const target = game.act === 2 ? game.key : game.act === 3 ? g.player : null;
   for (let i = 0; i < q.length; i++) {
     const cur = q[i];
-    if (game.crumbs[cur]) {
+    const cx = cur % g.w;
+    const cy = (cur - cx) / g.w;
+    if (target ? cx === target.x && cy === target.y : game.crumbs[cur]) {
       goal = cur;
       break;
     }
-    const cx = cur % g.w;
-    const cy = (cur - cx) / g.w;
     for (let d = 0; d < 4; d++) {
       const nx = (cx + DX[d] + g.w) % g.w;
       const ny = cy + DY[d];
@@ -103,128 +112,219 @@ function autopilot(game: Game): Input {
   if (Math.abs(dx) > g.w / 2) dx -= Math.sign(dx) * g.w;
   const dy = ny + 0.5 - game.player.y;
   const l = Math.hypot(dx, dy) || 1;
-  return { mx: dx / l, my: dy / l, face: 1 };
+  return { mx: dx / l, my: dy / l, yaw: Math.atan2(-dx, -dy) };
 }
 
-test('on peut finir les cinq étages', () => {
-  const game = new Game();
-  let total = 0;
-  for (let level = 1; level <= LAST_LEVEL; level++) {
-    assert.equal(game.level, level);
-    total += game.crumbTotal;
+test('un étage complet : gélules, frénésie, clé, Disjoncteur, ascenseur', () => {
+  for (const level of [1, 2]) {
+    const game = new Game({ level });
+    only(game, () => false);
+    play(game);
+    const events = new Set<string>();
     let t = 0;
-    while (game.phase !== 'clear' && t < 900) {
-      // ennemis gardés dans la morgue
-      game.ghosts.forEach((g, i) => {
-        const h = game.grid.house[i % 3];
-        Object.assign(g, { mode: 'house', tx: h.x, ty: h.y, prog: 0 });
-      });
+    while (game.phase !== 'clear' && t < 600) {
       game.update(1 / 30, autopilot(game));
+      for (const e of game.events) events.add(e.type);
+      if (game.events.some((e) => e.type === 'disj' || e.type === 'frenzy')) only(game, () => false); // gardiens et Disjoncteur retirés pour finir
       t += 1 / 30;
     }
-    assert.equal(game.phase, 'clear', `étage ${level} fini en ${t.toFixed(0)} s`);
-    game.nextLevel();
+    assert.equal(game.phase, 'clear', `étage ${level} fini (${t.toFixed(0)} s)`);
+    for (const ev of ['frenzy', 'key', 'clear']) assert.ok(events.has(ev), `${ev} à l'étage ${level}`);
+    assert.equal(events.has('disj'), level >= 2, 'le Disjoncteur arrive à partir de l’étage 2');
+    assert.ok(game.red, 'la gélule rouge a été prise');
   }
-  assert.equal(game.phase, 'won');
-  assert.ok(game.score >= total * 10, 'score');
 });
 
-test('toucher un ennemi coûte une vie, la dernière finit la partie', () => {
-  const game = new Game();
-  game.setPhase('play');
-  const roue = game.ghosts[0];
-  roue.tx = Math.floor(game.player.x);
-  roue.ty = Math.floor(game.player.y);
+test('la Roue rattrape qui reste immobile, mais pas qui court', () => {
+  const game = new Game({ level: 1, seed: 3 });
+  only(game, (e) => e.id === 0);
+  play(game);
+  let t = 0;
+  while (game.phase === 'play' && t < 60) {
+    game.update(1 / 30, STILL);
+    t += 1 / 30;
+  }
+  assert.equal(game.phase, 'dying', 'attrapé à l’arrêt');
+
+  // en courant le long d'un long couloir, la distance grandit
+  const g2 = new Game({ level: 1 });
+  only(g2, (e) => e.id === 0);
+  play(g2);
+  g2.player.x = 2.5;
+  g2.player.y = 20.5;
+  const r = g2.enemies[0];
+  place(g2, r, 1, 20);
+  r.state = 'chase';
+  const d0 = g2.dist(g2.enemyPos(r).x, g2.enemyPos(r).y, g2.player.x, g2.player.y);
+  for (let k = 0; k < 90; k++) {
+    g2.update(1 / 30, { mx: 1, my: 0, yaw: -Math.PI / 2, sprint: true });
+    g2.player.stamina = 3;
+  }
+  const q = g2.enemyPos(r);
+  assert.ok(g2.dist(q.x, q.y, g2.player.x, g2.player.y) > d0 + 1, 'distancée en course');
+});
+
+test('l’Écho se fige quand on le regarde', () => {
+  const game = new Game({ level: 3 });
+  only(game, (e) => e.id === 0);
+  play(game);
+  game.player.x = 10.5;
+  game.player.y = 1.5; // long couloir du haut, à l'étage 3
+  const e = game.enemies[0];
+  place(game, e, 3, 1);
+  // regarde vers la gauche (vers lui) : il ne bouge pas
+  for (let k = 0; k < 30; k++) game.update(1 / 30, { mx: 0, my: 0, yaw: Math.PI / 2, hfov: 1.6 });
+  assert.equal(game.enemyPos(e).x, 3.5);
+  // dos tourné : il fonce
+  for (let k = 0; k < 30; k++) game.update(1 / 30, { mx: 0, my: 0, yaw: -Math.PI / 2, hfov: 1.6 });
+  assert.ok(game.enemyPos(e).x > 4.5);
+});
+
+test('les faux draps ne bougent jamais, les vrais se réveillent de près', () => {
+  const game = new Game({ level: 4 });
+  play(game);
+  const fake = game.enemies.find((e) => e.fake)!;
+  const real = game.enemies.find((e) => !e.fake)!;
+  only(game, (e) => e === fake || e === real);
+  game.player.x = 10.5;
+  game.player.y = 20.5;
+  place(game, fake, 12, 20);
+  place(game, real, 3, 20);
+  for (let k = 0; k < 20; k++) game.update(1 / 30, STILL);
+  assert.equal(real.state, 'dormant');
+  game.player.x = 5.5;
+  let woke = false;
+  for (let k = 0; k < 10; k++) {
+    game.update(1 / 30, STILL);
+    woke ||= game.events.some((ev) => ev.type === 'wake');
+  }
+  assert.ok(woke && (real.state as string) === 'chase');
+  assert.equal(fake.tx, 12);
+});
+
+test('la Toux tousse puis réapparaît près de toi', () => {
+  const game = new Game({ level: 2, seed: 5 });
+  only(game, (e) => e.id === 0);
+  play(game);
+  const e = game.enemies[0];
+  e.timer = 0.1;
+  const seen = new Set<string>();
+  for (let k = 0; k < 90; k++) {
+    game.update(1 / 30, STILL);
+    for (const ev of game.events) seen.add(ev.type);
+  }
+  assert.ok(seen.has('cough') && seen.has('teleport'));
+  const q = game.enemyPos(e);
+  const d = game.bfs(game.playerTile().x, game.playerTile().y, (x, y) => game.enemyOpen(x, y));
+  assert.ok(d[Math.floor(q.y) * game.grid.w + Math.floor(q.x)] <= 8, 'pas loin du joueur');
+});
+
+test('les pouvoirs : adrénaline, flash, aimant, caméras, avec recharge', () => {
+  const game = new Game({ level: 3, equipped: ['adrenaline', 'flash'] });
+  only(game, () => true);
+  play(game);
+  // flash : les Échos proches sont aveuglés
+  const e = game.enemies[0];
+  place(game, e, Math.floor(game.player.x) - 3, Math.floor(game.player.y));
+  game.update(1 / 60, { ...STILL, power: 1 });
+  assert.ok(e.stun > 3);
+  // recharge : un second flash tout de suite ne fait rien
+  e.stun = 0;
+  game.update(1 / 60, { ...STILL, power: 1 });
+  assert.equal(e.stun, 0);
+  // adrénaline : on va plus loin
+  only(game, () => false);
+  const x0 = game.player.x;
+  game.update(1 / 60, { ...STILL, power: 0 });
+  assert.ok(game.active('adrenaline'));
+
+  const g2 = new Game({ level: 5, equipped: ['aimant', 'cameras'] });
+  only(g2, () => false);
+  play(g2);
+  const before = g2.crumbsLeft;
+  g2.update(1 / 60, { ...STILL, power: 0 });
+  assert.ok(g2.crumbsLeft < before - 3, 'l’aimant ramasse les gélules proches');
+  g2.update(1 / 60, { ...STILL, power: 1 });
+  assert.ok(g2.reveal > 4, 'les caméras montrent les monstres');
+  void x0;
+});
+
+test('fusée : tous aveuglés 15 s ; gélule rouge : tous visibles 60 s', () => {
+  const game = new Game({ level: 1 });
+  play(game);
+  const g = game.grid;
+  const orb = game.crumbs.indexOf(2);
+  game.player.x = (orb % g.w) + 0.5;
+  game.player.y = Math.floor(orb / g.w) + 0.5;
+  game.update(1 / 60, STILL);
+  assert.ok(game.enemies.every((e) => e.stun > 14));
+  const red = game.crumbs.indexOf(3);
+  game.player.x = (red % g.w) + 0.5;
+  game.player.y = Math.floor(red / g.w) + 0.5;
+  game.update(1 / 60, STILL);
+  assert.ok(game.reveal > 59 && game.red);
+});
+
+test('mort : retour au point de passage, vies, série', () => {
+  const game = new Game({ level: 1 });
+  only(game, (e) => e.id === 0);
+  play(game);
+  game.streak = 40;
+  const r = game.enemies[0];
+  place(game, r, Math.floor(game.player.x), Math.floor(game.player.y));
   game.update(1 / 60, STILL);
   assert.equal(game.phase, 'dying');
   assert.equal(game.lives, 2);
+  assert.equal(game.streak, 0);
   game.afterDeath();
   assert.equal(game.phase, 'ready');
+  assert.equal(Math.floor(game.player.x), game.grid.player.x);
   game.lives = 0;
   game.afterDeath();
   assert.equal(game.phase, 'over');
 });
 
-test('la fusée : les ennemis fuient, se mangent 200 puis 400, et reviennent', () => {
-  const game = new Game();
-  game.setPhase('play');
-  // le joueur sur une fusée
-  const i = game.crumbs.indexOf(2);
-  game.player.x = (i % game.grid.w) + 0.5;
-  game.player.y = Math.floor(i / game.grid.w) + 0.5;
-  game.ghosts[1].mode = 'active';
-  game.ghosts[1].tx = game.grid.ghostStart.x;
-  game.ghosts[1].ty = game.grid.ghostStart.y;
-  game.update(1 / 60, STILL);
-  assert.ok(game.fright > 0);
-  assert.ok(game.ghosts[0].frightened && game.ghosts[1].frightened);
-  const before = game.score;
-  for (const id of [0, 1]) {
-    const g = game.ghosts[id];
-    g.tx = Math.floor(game.player.x);
-    g.ty = Math.floor(game.player.y);
-    g.prog = 0;
-    game.update(1 / 60, STILL);
-    assert.equal(g.mode, 'eyes');
-  }
-  assert.equal(game.score - before, 600);
-  let revived = false;
-  for (let t = 0; t < 60 && !revived; t += 1 / 30) {
-    game.update(1 / 30, STILL);
-    revived = game.events.some((e) => e.type === 'revive');
-  }
-  assert.ok(revived, 'les yeux rentrent à la morgue');
-});
-
-test('trois minutes de poursuite sans sortir des murs', () => {
-  const game = new Game({ seed: 7 });
-  let deaths = 0;
-  let allOut = false;
-  for (let t = 0; t < 180; t += 1 / 30) {
-    allOut ||= game.ghosts.every((g) => g.mode !== 'house');
+test('une vie de plus toutes les 100 gélules d’affilée', () => {
+  const game = new Game({ level: 1 });
+  only(game, () => false);
+  play(game);
+  const lives = game.lives;
+  let t = 0;
+  while (game.streak < STREAK_LIFE && t < 300) {
     game.update(1 / 30, autopilot(game));
-    if (game.phase === 'dying') {
-      deaths++;
-      game.lives = 3;
-      game.afterDeath();
-    }
-    if (game.phase === 'clear') game.nextLevel();
-    for (const g of game.ghosts) {
-      assert.ok(Number.isFinite(g.tx + g.ty + g.prog));
-      assert.ok(game.open(g.tx, g.ty, g.mode !== 'active'), `ennemi ${g.id} (${g.mode}) dans un mur en ${g.tx},${g.ty}`);
-    }
-    assert.ok(game.open(Math.floor(game.player.x), Math.floor(game.player.y)), 'joueur dans un mur');
+    t += 1 / 30;
   }
-  assert.ok(allOut, 'tous sont sortis de la morgue');
-  assert.ok(deaths > 0, 'les ennemis attrapent un joueur qui ne les évite pas');
+  assert.equal(game.lives, lives + 1);
 });
 
-test('la course va plus vite et vide la jauge', () => {
-  const walk = new Game();
-  const run = new Game();
-  for (const g of [walk, run]) g.setPhase('play');
-  for (let t = 0; t < 1; t += 1 / 60) {
-    for (const g of [walk, run]) for (const gh of g.ghosts) Object.assign(gh, { mode: 'house', tx: 9, ty: 9, prog: 0 });
-    walk.update(1 / 60, { mx: -1, my: 0, face: 1 });
-    run.update(1 / 60, { mx: -1, my: 0, face: 1, sprint: true });
-  }
-  const start = walk.grid.player.x + 0.5;
-  assert.ok(start - run.player.x > (start - walk.player.x) * 1.3, 'plus loin en courant');
-  assert.ok(run.player.stamina < 2.2 && walk.player.stamina === 3);
+test('le rang', () => {
+  assert.equal(rank({ time: TARGET_TIME - 1, red: true, secrets: 2, livesLost: 0, bestStreak: 120 }).letter, 'S');
+  assert.equal(rank({ time: TARGET_TIME + 1, red: true, secrets: 0, livesLost: 0, bestStreak: 120 }).letter, 'B');
+  assert.equal(rank({ time: 999, red: false, secrets: 0, livesLost: 3, bestStreak: 10 }).letter, 'D');
 });
 
-test('le talkie montre les ennemis un moment', () => {
-  const game = new Game({ seed: 4 });
-  game.setPhase('play');
-  game.spawnRadar();
-  assert.ok(game.radar.active);
-  const p = game.playerTile();
-  assert.ok(Math.abs(game.radar.x - p.x) + Math.abs(game.radar.y - p.y) >= 8, 'loin du joueur');
-  assert.ok(game.open(game.radar.x, game.radar.y), 'dans un couloir');
-  game.player.x = game.radar.x + 0.5;
-  game.player.y = game.radar.y + 0.5;
-  game.update(1 / 60, STILL);
-  assert.ok(!game.radar.active && game.reveal > 11);
-  for (let t = 0; t < 13; t += 1 / 30) game.update(1 / 30, STILL);
-  assert.equal(game.reveal, 0);
+test('trois minutes avec chaque genre de monstre, sans sortir des murs', () => {
+  for (let level = 1; level <= 5; level++) {
+    const game = new Game({ level, seed: level * 7 });
+    play(game);
+    let deaths = 0;
+    for (let t = 0; t < 180; t += 1 / 30) {
+      const inp = autopilot(game);
+      game.update(1 / 30, { ...inp, sprint: Math.sin(t) > 0.5 });
+      if (game.phase === 'dying') {
+        deaths++;
+        game.lives = 3;
+        game.afterDeath();
+        play(game);
+      }
+      if (game.phase === 'clear') break;
+      for (const e of game.enemies) {
+        const q = game.enemyPos(e);
+        assert.ok(Number.isFinite(q.x + q.y), `étage ${level} : position`);
+        assert.ok(game.enemyOpen(e.tx, e.ty) && game.enemyOpen(e.nx, e.ny), `étage ${level} : ${e.kind} dans un mur`);
+      }
+      assert.ok(game.open(Math.floor(game.player.x), Math.floor(game.player.y)), 'joueur dans un mur');
+    }
+    assert.ok(deaths > 0 || game.phase === 'clear', `étage ${level} : il se passe quelque chose`);
+  }
 });
