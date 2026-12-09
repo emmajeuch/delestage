@@ -24,7 +24,7 @@ const stored = JSON.parse(localStorage.getItem('delestage.settings') || '{}');
 if ((stored.v ?? 0) < 3) delete stored.controls;
 const settings: Settings & { v: number } = { ...DEFAULTS, ...stored, v: 3 };
 const saveSettings = () => localStorage.setItem('delestage.settings', JSON.stringify(settings));
-const DIFF = { douce: 0.85, normale: 1, cruelle: 1.12 };
+const DIFF = { douce: 0.8, normale: 0.92, cruelle: 1.05 };
 
 // --- la progression (salle de garde) ---
 interface Profile {

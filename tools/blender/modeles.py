@@ -690,41 +690,105 @@ M['cable'] = mat('Cable', (0.03, 0.03, 0.03), 0, 0.5)
 M['cuivre'] = mat('Cuivre', (0.72, 0.42, 0.25), 1, 0.35)
 
 
-def drap():
-    """Un drap d'hôpital jeté sur une silhouette penchée : plis, ourlet qui traîne, deux trous sombres."""
-    r = vide('Drap')
+def tissu(nom, taille, coupes, hauteur, collisions, images=70, rigidite=12, masse=0.25):
+    """Un drap simulé (tissu de Blender) qui tombe sur des objets de collision, figé à la dernière image."""
     bm = bmesh.new()
-    bmesh.ops.create_cone(bm, cap_ends=False, segments=28, radius1=0.55, radius2=0.08, depth=1.75)
-    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=3, use_grid_fill=False)
+    bmesh.ops.create_grid(bm, x_segments=coupes, y_segments=coupes, size=taille / 2)
+    me = bpy.data.meshes.new(nom)
+    bm.to_mesh(me)
+    bm.free()
+    o = bpy.data.objects.new(nom, me)
+    scene.collection.objects.link(o)
+    o.location = (0, 0, hauteur)
+    for c in collisions:
+        c.modifiers.new('collision', 'COLLISION')
+        c.collision.thickness_outer = 0.015
+        c.collision.cloth_friction = 8
+    cl = o.modifiers.new('tissu', 'CLOTH')
+    st = cl.settings
+    st.quality = 12
+    st.mass = masse
+    st.tension_stiffness = st.compression_stiffness = rigidite
+    st.bending_stiffness = 0.15
+    st.air_damping = 1.5
+    cl.collision_settings.distance_min = 0.015
+    # le tissu se touche lui-même : sans ça, des plis se superposent et scintillent
+    cl.collision_settings.use_self_collision = True
+    cl.collision_settings.self_distance_min = 0.012
+    cl.point_cache.frame_start = 1
+    cl.point_cache.frame_end = images
+    scene.frame_start, scene.frame_end = 1, images
+    for f in range(1, images + 1):
+        scene.frame_set(f)
+    deps = bpy.context.evaluated_depsgraph_get()
+    final = bpy.data.meshes.new_from_object(o.evaluated_get(deps))
+    final.transform(o.matrix_world)  # le tissu est simulé dans son propre repère : on le remet à sa vraie hauteur
+    bpy.data.objects.remove(o)
+    obj = bpy.data.objects.new(nom, final)
+    scene.collection.objects.link(obj)
+    scene.frame_set(1)
+    return obj
+
+
+def drap():
+    """Un vrai drap d'hôpital tombé sur une silhouette voûtée (simulation de tissu), deux trous pour les yeux."""
+    r = vide('Drap')
+    segs, t, _ = squelette(h=0.95, voute=0.55, epaules=0.24, bras=0.9, maigre=1.2)
+    fig = corps('Drap_figure', segs, None, M['noir'], bosses=0.0)
+    bpy.context.view_layer.update()
+    sol = boite('Drap_sol', (6, 6, 1.0), (0, 0, -0.5), M['noir'], None)
+    toile = tissu('Drap_toile', 2.6, 46, t.z + 0.35, [fig, sol], images=80)
+    # deux trous face aux yeux
+    bm = bmesh.new()
+    bm.from_mesh(toile.data)
+    yeux_pos = [t + Vector((sx * 0.055, -0.13, 0.0)) for sx in (-1, 1)]
+    trous = [f for f in bm.faces if any((f.calc_center_median() - e).length < 0.035 for e in yeux_pos)]
+    bmesh.ops.delete(bm, geom=trous, context='FACES')
     col = bm.loops.layers.color.new('Col')
-    for v in bm.verts:
-        h = (v.co.z + 0.875) / 1.75  # 0 en bas, 1 en haut
-        # tête ronde en haut, épaules, plis verticaux qui s'élargissent vers le bas
-        ang = math.atan2(v.co.y, v.co.x)
-        pli = math.sin(ang * 9 + noise.noise(v.co * 3) * 2) * 0.05 * (1 - h)
-        rayon = Vector((v.co.x, v.co.y, 0)).length
-        if rayon > 1e-4:
-            k = (rayon + pli + noise.noise(v.co * 6) * 0.03) / rayon
-            if h > 0.78:  # la tête
-                k *= 1.0 + (h - 0.78) * 1.6
-            v.co.x *= k
-            v.co.y *= k
-        v.co.y -= h * h * 0.25  # penché vers l'avant
-        if h < 0.05:
-            v.co.z -= noise.noise(v.co * 4) * 0.06 + 0.02  # l'ourlet traîne
     for f in bm.faces:
         for l in f.loops:
-            hh = (l.vert.co.z + 0.9) / 1.8
-            k = 0.45 + 0.5 * hh + 0.1 * noise.noise(l.vert.co * 5)
+            z = l.vert.co.z
+            k = 0.55 + 0.45 * min(1, z / 1.8) + 0.08 * noise.noise(l.vert.co * 7)
             l[col] = (k, k * 0.97, k * 0.9, 1)
-    o = depuis_bm('Drap_toile', bm, M['linge'], r)
-    o.location = (0, 0, 0.9)
-    sol = o.modifiers.new('epaisseur', 'SOLIDIFY')
-    sol.thickness = 0.015
-    lisse(o)
+    bm.to_mesh(toile.data)
+    bm.free()
+    toile.data.materials.append(M['linge'])
+    toile.parent = r
+    so = toile.modifiers.new('epaisseur', 'SOLIDIFY')
+    so.thickness = 0.01
+    lisse(toile)
+    for o in (fig, sol):
+        bpy.data.objects.remove(o)
     for sx in (-1, 1):
-        sphere(f'Drap_trou{sx}', 0.035, (sx * 0.06, -0.42, 1.62), M['noir'], r, (1, 0.4, 1.3), 10)
-        sphere(f'Oeil{"G" if sx < 0 else "D"}', 0.012, (sx * 0.06, -0.415, 1.62), M['oeil'], r, segs=8)
+        sphere(f'Oeil{"G" if sx < 0 else "D"}', 0.014, t + Vector((sx * 0.055, -0.08, 0.0)), M['oeil'], r, segs=8)
+    return r
+
+
+def tas_linge():
+    """Un tas de draps sales par terre (deux draps simulés tombés sur un panier renversé)."""
+    r = vide('TasLinge')
+    base = boite('Tl_base', (0.55, 0.45, 0.28), (0, 0, 0.14), M['noir'], None, rot=(0, 0, 0.3))
+    sol = boite('Tl_sol', (6, 6, 1.0), (0, 0, -0.5), M['noir'], None)
+    bpy.context.view_layer.update()
+    poses = []
+    for k, (taille, h) in enumerate(((1.7, 0.9), (1.3, 1.4))):
+        # le second drap tombe sur le premier (sinon ils se traversent et scintillent)
+        t = tissu(f'Tl_drap{k}', taille, 34, h, [base, sol] + poses, images=60, rigidite=8, masse=0.35)
+        poses.append(t)
+        t.data.materials.append(M['linge'])
+        bm = bmesh.new()
+        bm.from_mesh(t.data)
+        col = bm.loops.layers.color.new('Col')
+        for f in bm.faces:
+            for l in f.loops:
+                kk = 0.5 + 0.3 * (noise.noise(l.vert.co * 5) * 0.5 + 0.5)
+                l[col] = (kk, kk * 0.96, kk * 0.88, 1)
+        bm.to_mesh(t.data)
+        bm.free()
+        t.parent = r
+        lisse(t)
+    for o in (base, sol):
+        bpy.data.objects.remove(o)
     return r
 
 
@@ -740,7 +804,20 @@ def disjoncteur():
                 sphere(f'Dj_voyant{i}{j}', 0.018, (-0.22 + i * 0.15, -0.23, 2.15 - j * 0.17), M['voyant'], r, segs=8)
     # tête : une cage de lampe de chantier, deux voyants pour yeux
     cyl('Dj_cou', 0.06, 0.25, (0, -0.02, 2.38), M['cuivre'], r, segs=10)
-    sphere('Dj_cage', 0.2, (0, -0.06, 2.62), M['cable'], r, (1, 1, 1.15), 12)
+    # tête : la cage d'une baladeuse de chantier, une ampoule qui grésille dedans
+    for k, z in enumerate((2.45, 2.62, 2.79)):
+        bm = bmesh.new()
+        bmesh.ops.create_circle(bm, segments=16, radius=0.19 if k == 1 else 0.15)
+        cerc = depuis_bm(f'Dj_anneau{k}', bm, M['cable'], r)
+        cerc.location = (0, -0.06, z)
+        sk = cerc.modifiers.new('fil', 'SKIN')
+        for v in cerc.data.skin_vertices[0].data:
+            v.radius = (0.012, 0.012)
+    for k in range(8):
+        a_ = k * math.pi / 4
+        tube(f'Dj_barreau{k}', (0.15 * math.cos(a_), -0.06 + 0.15 * math.sin(a_), 2.45), (0.19 * math.cos(a_), -0.06 + 0.19 * math.sin(a_), 2.62), 0.01, M['cable'], r)
+        tube(f'Dj_barreau{k}b', (0.19 * math.cos(a_), -0.06 + 0.19 * math.sin(a_), 2.62), (0.15 * math.cos(a_), -0.06 + 0.15 * math.sin(a_), 2.79), 0.01, M['cable'], r)
+    sphere('Dj_ampoule', 0.08, (0, -0.06, 2.6), M['voyant'], r, (1, 1, 1.3), 14)
     for sx in (-1, 1):
         sphere(f'Oeil{"G" if sx < 0 else "D"}', 0.035, (sx * 0.08, -0.23, 2.64), M['oeil'], r, segs=10)
     # bras : câbles gainés, mains en griffes de cuivre
@@ -765,6 +842,49 @@ def disjoncteur():
     return r
 
 
+def rideau():
+    """Le rideau métallique de la pharmacie (lames, coffre, barre basse, cadenas)."""
+    r = vide('Rideau')
+    M['rideau'] = M.get('rideau') or mat('RideauMetal', (0.42, 0.43, 0.42), 0.8, 0.45)
+    for k in range(26):
+        boite(f'Ri_lame{k}', (2.4, 0.05, 0.085), (0, 0, 0.12 + k * 0.088), M['rideau'], r, biseau=0.008)
+    boite('Ri_bas', (2.42, 0.07, 0.08), (0, 0, 0.05), M['metal_peint'], r)
+    boite('Ri_coffre', (2.5, 0.3, 0.32), (0, 0.06, 2.6), M['metal_peint'], r, biseau=0.01)
+    for sx in (-1, 1):
+        boite(f'Ri_rail{sx}', (0.06, 0.1, 2.42), (sx * 1.22, 0, 1.21), M['metal_peint'], r)
+    boite('Ri_cadenas', (0.07, 0.04, 0.09), (0.5, -0.06, 0.1), M['laiton'], r, biseau=0.01)
+    return r
+
+
+def ascenseur():
+    """L'ascenseur de service : portes inox coulissantes, cadre, bouton d'appel, voyant d'étage."""
+    r = vide('Ascenseur')
+    M['inox'] = M.get('inox') or mat('Inox', (0.7, 0.7, 0.72), 1.0, 0.28)
+    M['led_verte'] = M.get('led_verte') or mat('LedVerte', (0.2, 1, 0.4), 0, 0.3, (0.2, 1, 0.4), 6)
+    boite('Asc_cadre_h', (1.5, 0.12, 0.14), (0, -0.02, 2.2), M['inox'], r)
+    for sx in (-1, 1):
+        boite(f'Asc_cadre{sx}', (0.1, 0.11, 2.12), (sx * 0.7, -0.02, 1.06), M['inox'], r)
+        boite(f'Asc_porte{"G" if sx < 0 else "D"}', (0.64, 0.04, 2.12), (sx * 0.325, -0.01, 1.06), M['inox'], r)
+    boite('Asc_panneau', (0.14, 0.03, 0.3), (0.95, -0.02, 1.15), M['inox'], r)
+    sphere('Asc_bouton', 0.025, (0.95, -0.045, 1.2), M['led_verte'], r, (1, 0.5, 1), 10)
+    boite('Asc_indic', (0.3, 0.02, 0.1), (0, -0.04, 2.4), M['noir'], r)
+    boite('Asc_fleche', (0.08, 0.01, 0.05), (0, -0.052, 2.4), M['led_verte'], r)
+    return r
+
+
+def gyrophare():
+    """Un gyrophare d'alarme, fixé au mur."""
+    r = vide('Gyrophare')
+    M['gyro'] = M.get('gyro') or mat('Gyro', (0.8, 0.05, 0.02), 0, 0.2, (1, 0.05, 0.02), 3)
+    boite('Gy_socle', (0.14, 0.06, 0.08), (0, -0.03, 2.55), M['noir'], r)
+    sphere('Gy_dome', 0.065, (0, -0.075, 2.6), M['gyro'], r, (1, 1, 1.2), 14)
+    return r
+
+
+rideau()
+ascenseur()
+gyrophare()
+tas_linge()
 drap()
 disjoncteur()
 porte_chambre()

@@ -14,6 +14,14 @@ npm.cmd run dev
 
 Puis ouvre http://localhost:5191 dans Chrome. Mets un casque : on repère les ennemis à l'oreille.
 
+## Version 5 (9/12) : ton retour, puis les graphismes
+
+- « Impossible à finir, les monstres arrivent toujours des mêmes endroits » : ils partent maintenant d'endroits tirés au hasard à chaque partie ; après une mort, ils réapparaissent loin de toi et te laissent quelques secondes de répit. La Roue te perd si elle ne te voit plus pendant 5 s. 5 vies au lieu de 3, monstres un peu plus lents en difficulté normale, la Toux s'arrête un instant après chaque téléportation.
+- Graphismes faits dans Blender : un vrai drap simulé en tissu sur une silhouette (les Draps), un tas de draps simulé lui aussi pour les Draps endormis et les faux, le rideau métallique de la pharmacie qui remonte à la frénésie, l'ascenseur dont les portes s'ouvrent pour la fuite, des gyrophares qui tournent en rouge pendant l'alarme, une cage de baladeuse pour la tête du Disjoncteur. Modèles passés au contrôle qualité (blender-asset-qa) : faces superposées et tissus enfoncés dans le sol corrigés.
+- Taches au sol et sur les murs, flaques à la buanderie. La lampe ne t'éblouit plus face à un mur tout proche.
+
+À tester : que l'étage 1 se finit maintenant, et la frénésie (rideau qui remonte, alarme rouge), puis la fuite (portes de l'ascenseur ouvertes).
+
 ## Version 4 (8/12) : le gameplay façon Dark Deception
 
 Étude dans `replica/dark-deception.md`, règles dans `design/cahier-v4.md`.

@@ -6,7 +6,7 @@ export const WALK = 2.6; // cases par seconde
 export const SPRINT = 1.45; // course (Espace / Maj)
 export const STAMINA = 3; // secondes de course
 export const STAMINA_REGEN = 0.6; // secondes regagnées par seconde de marche
-export const START_LIVES = 3;
+export const START_LIVES = 5;
 export const STREAK_LIFE = 100; // gélules d'affilée sans mourir pour une vie de plus
 export const LAST_LEVEL = 5;
 export const ORB_STUN = 15; // fusée : monstres aveuglés
@@ -27,7 +27,7 @@ export const FLOOR_ENEMIES: { kind: Kind; n: number; fakes?: number }[][] = [
 
 // Vitesse de chaque monstre, en fraction de la marche du joueur.
 export const ENEMY_SPEED: Record<Kind, number> = {
-  roue: 0.82, // plus lente que toi en course, presque aussi rapide que ta marche quand elle te voit
+  roue: 0.78, // plus lente que ta marche, sauf quand elle te voit (×1,2)
   toux: 0.85,
   echo: 1.5, // seulement quand tu ne le regardes pas
   drap: 0.75,

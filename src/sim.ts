@@ -29,6 +29,8 @@ export interface Enemy {
   seen: boolean; // dans ton champ de vision (l'Écho se fige)
   visible: boolean; // le Bip est invisible en ronde
   guard: boolean;
+  calm: number; // secondes de répit : il erre sans te chercher
+  hold: number; // secondes immobile (la Toux juste après sa téléportation)
 }
 
 export interface Projectile {
@@ -236,16 +238,30 @@ export class Game {
   private spawnEnemies() {
     this.enemies = [];
     const g = this.grid;
-    const spots = this.farTiles(g.player, 7).filter((p) => this.cell(p.x, p.y) !== 'T');
-    const used: { x: number; y: number }[] = [];
-    const pick = (spread: number) => {
-      for (const s of spots) if (used.every((u) => Math.abs(u.x - s.x) + Math.abs(u.y - s.y) >= spread)) return used.push(s), s;
-      return spots[Math.floor(this.rng() * spots.length)];
-    };
+    const pick = this.scatter(g.player, 8);
     for (const group of R.FLOOR_ENEMIES[(this.level - 1) % R.FLOOR_ENEMIES.length]) {
       const total = group.n + (group.fakes ?? 0);
-      for (let k = 0; k < total; k++) this.addEnemy(group.kind, pick(group.kind === 'drap' ? 4 : 7), k >= group.n);
+      for (let k = 0; k < total; k++) this.addEnemy(group.kind, pick(group.kind === 'drap' ? 4 : 6), k >= group.n);
     }
+  }
+
+  // Des cases tirées au hasard, loin d'un point et écartées les unes des autres :
+  // les monstres ne partent jamais deux fois des mêmes endroits.
+  scatter(from: { x: number; y: number }, min: number) {
+    const spots = this.farTiles(from, min).filter((p) => this.cell(p.x, p.y) !== 'T');
+    for (let i = spots.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [spots[i], spots[j]] = [spots[j], spots[i]];
+    }
+    const used: { x: number; y: number }[] = [];
+    return (spread: number) => {
+      for (const s of spots)
+        if (used.every((u) => Math.abs(u.x - s.x) + Math.abs(u.y - s.y) >= spread)) {
+          used.push(s);
+          return s;
+        }
+      return spots[Math.floor(this.rng() * spots.length)] ?? this.grid.ghostStart;
+    };
   }
 
   addEnemy(kind: Kind, at: { x: number; y: number }, fake = false, guard = false) {
@@ -268,6 +284,8 @@ export class Game {
       seen: false,
       visible: kind !== 'bip',
       guard,
+      calm: 0,
+      hold: 0,
     };
     this.enemies.push(e);
     return e;
@@ -275,7 +293,7 @@ export class Game {
 
   respawnPlayer() {
     const c = this.checkpoint;
-    this.player = { x: c.x + 0.5, y: c.y + 0.5, stamina: R.STAMINA, running: false, stun: 0, invuln: 2 };
+    this.player = { x: c.x + 0.5, y: c.y + 0.5, stamina: R.STAMINA, running: false, stun: 0, invuln: 3 };
     this.setPhase('ready');
   }
 
@@ -288,13 +306,17 @@ export class Game {
   afterDeath() {
     if (this.lives <= 0) return this.setPhase('over');
     this.projectiles = [];
+    // après une mort : chacun repart d'un endroit tiré au hasard, loin de toi, et te laisse un répit
+    const pick = this.scatter(this.checkpoint, 10);
     for (const e of this.enemies) {
+      if (e.fake) continue;
       if (e.kind === 'disj') {
         const far = this.farTiles(this.checkpoint, 10)[0] ?? e.spawn;
-        Object.assign(e, { tx: far.x, ty: far.y, nx: far.x, ny: far.y, t: 0 });
+        Object.assign(e, { tx: far.x, ty: far.y, nx: far.x, ny: far.y, t: 0, calm: 3 });
         continue;
       }
-      Object.assign(e, { tx: e.spawn.x, ty: e.spawn.y, nx: e.spawn.x, ny: e.spawn.y, t: 0, stun: 0, lost: 0, goal: null });
+      const at = e.kind === 'drap' && this.act === 1 ? e.spawn : pick(6);
+      Object.assign(e, { tx: at.x, ty: at.y, nx: at.x, ny: at.y, t: 0, stun: 0, lost: 0, goal: null, calm: 6 });
       e.state = e.kind === 'drap' && this.act === 1 ? 'dormant' : 'wander';
     }
     this.respawnPlayer();
@@ -591,14 +613,28 @@ export class Game {
       e.stun = Math.max(0, e.stun - dt);
       return;
     }
+    if (e.hold > 0) {
+      e.hold = Math.max(0, e.hold - dt);
+      return;
+    }
+    if (e.calm > 0) {
+      e.calm = Math.max(0, e.calm - dt);
+      if (e.kind !== 'disj') {
+        if (e.state === 'chase') e.state = 'wander';
+        if (e.state === 'wander') this.walk(e, dt, 'goal', R.ENEMY_SPEED[e.kind] * 0.8);
+        return;
+      }
+      return; // le Disjoncteur attend un peu avant de repartir
+    }
     if (e.kind === 'disj') return this.walk(e, dt, 'player', R.ENEMY_SPEED.disj);
 
     // genre par genre
     let speed = R.ENEMY_SPEED[e.kind] * (frenzy ? 1.15 : 1);
     switch (e.kind) {
       case 'roue':
-        if (frenzy || sees) (e.state = 'chase'), (e.lost = 0);
-        else if (e.state === 'chase' && this.fieldAtTile(e.tx, e.ty) > 14) e.state = 'wander';
+        // elle te prend en chasse quand elle te voit ; elle te perd après 5 s sans te voir, si tu es à plus de 8 pas
+        if (frenzy || (sees && d < 10)) (e.state = 'chase'), (e.lost = 0);
+        else if (e.state === 'chase' && (e.lost += dt) > 5 && this.fieldAtTile(e.tx, e.ty) > 8) e.state = 'wander';
         if (sees) speed *= 1.2;
         break;
       case 'toux':
@@ -699,6 +735,7 @@ export class Game {
     if (best) Object.assign(e, { tx: best.x, ty: best.y, nx: best.x, ny: best.y, t: 0 });
     e.state = 'wander';
     e.goal = { ...t };
+    e.hold = 1.5; // elle se montre un instant avant de bouger : le temps de faire demi-tour
     e.timer = 10 + this.rng() * 4;
     this.events.push({ type: 'teleport', id: e.id });
   }

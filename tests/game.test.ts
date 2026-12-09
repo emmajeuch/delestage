@@ -139,6 +139,10 @@ test('la Roue rattrape qui reste immobile, mais pas qui court', () => {
   const game = new Game({ level: 1, seed: 3 });
   only(game, (e) => e.id === 0);
   play(game);
+  // elle est dans le même couloir et te voit
+  game.player.x = 10.5;
+  game.player.y = 20.5;
+  place(game, game.enemies[0], 4, 20);
   let t = 0;
   while (game.phase === 'play' && t < 60) {
     game.update(1 / 30, STILL);
@@ -274,7 +278,7 @@ test('mort : retour au point de passage, vies, série', () => {
   place(game, r, Math.floor(game.player.x), Math.floor(game.player.y));
   game.update(1 / 60, STILL);
   assert.equal(game.phase, 'dying');
-  assert.equal(game.lives, 2);
+  assert.equal(game.lives, 4);
   assert.equal(game.streak, 0);
   game.afterDeath();
   assert.equal(game.phase, 'ready');
@@ -326,5 +330,24 @@ test('trois minutes avec chaque genre de monstre, sans sortir des murs', () => {
       assert.ok(game.open(Math.floor(game.player.x), Math.floor(game.player.y)), 'joueur dans un mur');
     }
     assert.ok(deaths > 0 || game.phase === 'clear', `étage ${level} : il se passe quelque chose`);
+  }
+});
+
+test('les monstres ne partent jamais des mêmes endroits, et laissent un répit après une mort', () => {
+  const spots = (seed: number) => new Game({ level: 1, seed }).enemies.map((e) => `${e.tx},${e.ty}`).sort().join(' ');
+  const all = new Set([1, 2, 3, 4, 5, 6].map(spots));
+  assert.ok(all.size >= 4, 'des départs différents d’une partie à l’autre');
+
+  const game = new Game({ level: 1, seed: 9 });
+  play(game);
+  const r = game.enemies[0];
+  place(game, r, Math.floor(game.player.x), Math.floor(game.player.y));
+  game.update(1 / 60, STILL);
+  assert.equal(game.phase, 'dying');
+  game.afterDeath();
+  const d = game.bfs(game.checkpoint.x, game.checkpoint.y, (x, y) => game.enemyOpen(x, y));
+  for (const e of game.enemies) {
+    assert.ok(d[e.ty * game.grid.w + e.tx] >= 10, 'loin du point de passage');
+    assert.ok(e.calm > 0, 'en répit');
   }
 });

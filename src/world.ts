@@ -47,6 +47,24 @@ const LOOKS: Look[] = [
   { wall: 'Bricks105', wallTint: 0x93604a, wallRep: [1.25, 1.5], floor: 'Tiles140', floorTint: 0x8c8780, floorRep: 1, ceil: 'Concrete049', ceilTint: 0x45413c, fog: 0x0a0503 },
 ];
 
+// Taches (eau, crasse, traînée sombre) et masque de flaque : dessinées en code, bords irréguliers.
+function stainTexture(kind: number) {
+  return canvasTex(256, 256, (c) => {
+    c.clearRect(0, 0, 256, 256);
+    const col = ['60,45,25', '30,26,22', '40,10,8', '255,255,255'][kind];
+    for (let i = 0; i < 26; i++) {
+      const x = 128 + (Math.random() - 0.5) * (kind === 2 ? 180 : 110);
+      const y = 128 + (Math.random() - 0.5) * (kind === 2 ? 40 : 110);
+      const r = 18 + Math.random() * 50;
+      const g = c.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, `rgba(${col},${kind === 3 ? 0.9 : 0.35})`);
+      g.addColorStop(1, `rgba(${col},0)`);
+      c.fillStyle = g;
+      c.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+  });
+}
+
 // Motif d'une vraie lampe torche : un point chaud, un anneau plus sombre, un halo.
 function flashlightCookie() {
   return canvasTex(256, 256, (c) => {
@@ -188,6 +206,7 @@ export interface Creature {
   idle?: THREE.AnimationAction | null;
   last: THREE.Vector3;
   flashT: number;
+  heap?: THREE.Object3D; // les Draps : le tas de linge, quand ils dorment (ou sont faux)
 }
 
 // Les modèles viennent de Blender (tools/blender/modeles.py) : un par genre de monstre.
@@ -245,7 +264,22 @@ function makeCreature(lib: Map<string, THREE.Object3D>, clips: THREE.AnimationCl
   idle?.play();
   if (idle) idle.weight = 0;
   mixer.update(Math.random() * 3);
-  return { kind, group, body, mats, eyes, eyeMat, eyeColor, screen, baseScale: def.scale, phase: Math.random() * 10, mixer, walk, idle, last: new THREE.Vector3(), flashT: 0 };
+  let heap: THREE.Object3D | undefined;
+  if (kind === 'drap') {
+    heap = lib.get('TasLinge')!.clone(true);
+    heap.position.set(0, 0, 0);
+    heap.scale.setScalar(1 / def.scale);
+    heap.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = true;
+      const m = (mesh.material as THREE.MeshStandardMaterial).clone();
+      mesh.material = m;
+      mats.push({ m, color: m.color.clone(), emissive: m.emissive.clone(), opacity: m.opacity, transparent: m.transparent });
+    });
+    group.add(heap);
+  }
+  return { kind, group, body, mats, eyes, eyeMat, eyeColor, screen, baseScale: def.scale, phase: Math.random() * 10, mixer, walk, idle, last: new THREE.Vector3(), flashT: 0, heap };
 }
 
 // Copie un modèle en autant d'exemplaires que de matrices, une InstancedMesh par pièce.
@@ -304,6 +338,7 @@ export class World {
   crumbMeshes: THREE.InstancedMesh[] = [];
   pillMat?: THREE.MeshStandardMaterial;
   windowMat?: THREE.MeshStandardMaterial;
+  gyroMat = new THREE.MeshStandardMaterial({ color: 0x6a0805, emissive: 0xff1a0a, emissiveIntensity: 0.2, roughness: 0.25 });
   bonus?: THREE.Group;
   sheets: THREE.Mesh[] = [];
   faceMat: THREE.MeshBasicMaterial;
@@ -322,6 +357,10 @@ export class World {
   keyObj = new THREE.Group();
   beacon = new THREE.Group();
   door?: THREE.Object3D;
+  lift?: THREE.Object3D;
+  gyros: THREE.Vector3[] = [];
+  gyroMeshes: THREE.Object3D[] = [];
+  redLights: THREE.PointLight[] = [];
   secretObjs: THREE.Object3D[] = [];
   redObj?: THREE.Object3D;
   shots: THREE.Mesh[] = [];
@@ -401,7 +440,7 @@ export class World {
     // balise de l'ascenseur pendant la fuite
     const col = new THREE.Mesh(
       new THREE.CylinderGeometry(0.5, 0.5, 3, 24, 1, true),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 1, 0.5).multiplyScalar(0.6), transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 1, 0.5).multiplyScalar(0.6), transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }),
     );
     col.position.y = 1.5;
     const bl = new THREE.PointLight(0x5cff8a, 6, 8, 2);
@@ -409,6 +448,12 @@ export class World {
     this.beacon.add(col, bl);
     this.beacon.visible = false;
     this.scene.add(this.beacon);
+    // lumières d'alarme (frénésie) : les gyrophares les plus proches tournent
+    for (let i = 0; i < 3; i++) {
+      const l = new THREE.PointLight(0xff1a0a, 0, 9, 2);
+      this.redLights.push(l);
+      this.scene.add(l);
+    }
     for (let i = 0; i < 6; i++) {
       const m = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), new THREE.MeshStandardMaterial({ color: 0xe8e4da, roughness: 0.4 }));
       m.visible = false;
@@ -846,7 +891,59 @@ export class World {
     this.beacon.position.set((g.player.x + 0.5) * TILE, 0, (g.player.y + 0.5) * TILE);
 
     // porte de la réserve et panneaux
-    this.door = this.place('PorteMorgue', (g.door.x + 0.5) * TILE, 0, (g.door.y + 0.5) * TILE, 0);
+    this.door = this.place('Rideau', (g.door.x + 0.5) * TILE, 0, (g.door.y + 0.5) * TILE, 0);
+    // l'ascenseur, sur un mur qui touche la case de départ
+    for (let d = 0; d < 4; d++) {
+      if (game.open(g.player.x + DX[d], g.player.y + DY[d])) continue;
+      this.lift = this.place('Ascenseur', (g.player.x + 0.5 + DX[d] * 0.5) * TILE, 0, (g.player.y + 0.5 + DY[d] * 0.5) * TILE, Math.atan2(-DX[d], -DY[d]));
+      const inside = new THREE.PointLight(0x9cffb8, 0, 4, 2);
+      inside.position.set(0, 1.4, -0.5);
+      inside.name = 'cabine';
+      this.lift.add(inside);
+      break;
+    }
+    // gyrophares : un tous les quelques pans de mur
+    this.gyros = [];
+    this.gyroMeshes = [];
+    faceInfo.forEach((f, i) => {
+      if (winSet.has(f.wall) || (f.x * 7 + f.y * 13 + f.d * 5) % 11 !== 0) return;
+      const o = this.lib.get('Gyrophare')!.clone(true);
+      faces[i].decompose(o.position, o.quaternion, o.scale);
+      o.traverse((m) => (m.userData.shared = true));
+      const dome = o.getObjectByName('Gy_dome') as THREE.Mesh | undefined;
+      if (dome) dome.material = this.gyroMat;
+      this.level.add(o);
+      this.gyroMeshes.push(o);
+      this.gyros.push(o.position.clone().add(new THREE.Vector3(0, 2.6, 0)));
+    });
+    // saletés : taches au sol et sur les murs, flaques à la buanderie
+    const stainMats = [0, 1, 2].map((k) => new THREE.MeshStandardMaterial({ map: stainTexture(k), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, roughness: 0.9 }));
+    const puddle = new THREE.MeshStandardMaterial({ color: 0x0a0c0c, transparent: true, opacity: 0.55, roughness: 0.04, metalness: 0.2, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, alphaMap: stainTexture(3) });
+    for (let y = 0; y < g.h; y++)
+      for (let x = 0; x < g.w; x++) {
+        if (!game.open(x, y)) continue;
+        const hh = ((x * 2246822519) ^ (y * 3266489917) ^ (game.level * 668265263)) >>> 0;
+        if (hh % 100 < 22) {
+          const wet = look.sheets && hh % 3 === 0;
+          const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), wet ? puddle : stainMats[hh % 3]);
+          const sc = 0.8 + ((hh >>> 8) % 100) / 60;
+          m.scale.set(sc * 1.6, sc, 1);
+          m.rotation.set(-Math.PI / 2, 0, (hh % 628) / 100);
+          m.position.set((x + 0.5 + (((hh >>> 4) % 50) - 25) / 80) * TILE, 0.005, (y + 0.5 + (((hh >>> 12) % 50) - 25) / 80) * TILE);
+          m.receiveShadow = true;
+          this.level.add(m);
+        }
+      }
+    faces.forEach((mat, i) => {
+      const hh = ((i * 2654435761) ^ (game.level * 97)) >>> 0;
+      if (hh % 100 >= 18) return;
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), stainMats[(hh >>> 3) % 3]);
+      mat.decompose(m.position, m.quaternion, m.scale);
+      m.scale.set(0.6 + ((hh >>> 6) % 100) / 80, 0.8 + ((hh >>> 10) % 100) / 60, 1);
+      m.translateZ(0.03);
+      m.translateY(0.4 + ((hh >>> 14) % 100) / 70);
+      this.level.add(m);
+    });
     const morgue = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.32), new THREE.MeshBasicMaterial({ map: textSign('PHARMACIE', '#d8d2c4', '#1b1b1b') }));
     morgue.position.set((g.door.x + 0.5) * TILE, H * 0.88, (g.door.y + 0.5) * TILE - 0.08);
     morgue.rotation.y = Math.PI;
@@ -987,7 +1084,13 @@ export class World {
     this.fog.density = 0.11 - this.power * 0.045;
     if (this.windowMat) this.windowMat.emissiveIntensity = 0.03 + this.lightning * 2.5;
     const flick = opts.flicker > 0 && Math.random() < opts.flicker * 0.7 ? 0.1 : 1;
-    this.flashlight.intensity = 45 * flick;
+    // la lampe s'adoucit face à un mur tout proche (sinon tout l'écran est blanc)
+    let wall = 0;
+    const fx = -Math.sin(this.camera.rotation.y);
+    const fz = -Math.cos(this.camera.rotation.y);
+    while (wall < 6 && game.open(Math.floor(p.x + fx * (wall + 0.3)), Math.floor(p.y + fz * (wall + 0.3)))) wall += 0.25;
+    const proche = Math.min(1, Math.max(0.18, Math.pow((wall * TILE) / 5, 1.4)));
+    this.flashlight.intensity = 45 * flick * proche;
     const fr = opts.frightLeft;
     this.flareLight.intensity = fr > 0 ? (fr < 3 ? (Math.random() < 0.4 ? 1.5 : 7) : 6 + Math.random() * 3) : 0;
     for (const f of this.flares.values()) f.light.intensity = 2 + Math.random() * 2.5;
@@ -998,7 +1101,31 @@ export class World {
       if (o.name === 'lightbox') ((o as THREE.Mesh).material as THREE.MeshStandardMaterial).emissiveIntensity = Math.random() < 0.03 ? 0.05 : 0.6;
 
     // réserve, clé, ascenseur, objets perdus
-    if (this.door) this.door.visible = game.act === 1;
+    // le rideau remonte quand la grille s'ouvre ; les portes de l'ascenseur s'ouvrent pour la fuite
+    if (this.door) {
+      const up = game.act >= 2 ? 2.35 : 0;
+      this.door.position.y += (up - this.door.position.y) * Math.min(1, dt * 1.5);
+    }
+    if (this.lift) {
+      const open = game.act === 3 ? 1 : 0;
+      for (const [n, s] of [['Asc_porteG', -1], ['Asc_porteD', 1]] as const) {
+        const d = this.lift.getObjectByName(n);
+        if (d) d.position.x += (s * (0.325 + open * 0.6) - d.position.x) * Math.min(1, dt * 2);
+      }
+      const cab = this.lift.getObjectByName('cabine') as THREE.PointLight | undefined;
+      if (cab) cab.intensity = open * 5;
+    }
+    // alarme : gyrophares rouges qui tournent pendant la frénésie et la fuite
+    const alarm = game.act >= 2;
+    this.gyroMat.emissiveIntensity = alarm ? (Math.sin(time * 9) > 0 ? 6 : 0.4) : 0.2;
+    const camP = this.camera.position;
+    const close = this.gyros.map((p, i) => ({ i, d: p.distanceToSquared(camP) })).sort((a, b) => a.d - b.d);
+    this.redLights.forEach((l, k) => {
+      const c2 = close[k];
+      if (!alarm || !c2) return void (l.intensity = 0);
+      l.position.copy(this.gyros[c2.i]).add(new THREE.Vector3(0, -0.2, 0));
+      l.intensity = Math.max(0, Math.sin(time * 9 + k)) * 9;
+    });
     this.keyObj.visible = game.act === 2;
     this.keyObj.rotation.y = time * 1.5;
     this.keyObj.position.y = 1 + Math.sin(time * 2) * 0.06;
@@ -1102,7 +1229,8 @@ export class World {
     // drap endormi (ou faux) : un tas de linge par terre
     const heap = e.kind === 'drap' && e.state === 'dormant';
     for (const eye of c.eyes) eye.visible = !heap && !ghostly && e.state !== 'warn';
-    c.body.scale.set(heap ? 1.35 : 1, heap ? 0.32 : 1, heap ? 1.35 : 1);
+    c.body.visible = !heap;
+    if (c.heap) c.heap.visible = heap;
     // la Toux tousse avant de disparaître : elle tremble
     const shake = e.state === 'warn' ? 0.08 : e.stun > 0 ? 0.04 : 0;
     c.body.position.x = (Math.random() - 0.5) * shake;
