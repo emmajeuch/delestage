@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Délestage</title>
+    <script type="module" crossorigin src="./assets/index-DSWc6mWb.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-5smStMTR.css">
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="fade"></div>
+    <div id="stun-veil"></div>
+
+    <div id="hud" hidden>
+      <div class="hud-top">
+        <span id="hud-floor"></span>
+        <span id="hud-objective"></span>
+        <span id="hud-time"></span>
+      </div>
+      <div class="hud-bottom">
+        <span id="hud-lives"></span>
+        <span id="hud-pills"></span>
+        <span id="hud-streak"></span>
+      </div>
+      <div id="powers">
+        <div class="slot" id="slot0"><div class="cool"></div><span class="key">A</span><span class="name"></span></div>
+        <div class="slot" id="slot1"><div class="cool"></div><span class="key">E</span><span class="name"></span></div>
+      </div>
+      <div id="run-bar"><div id="run-fill"></div></div>
+      <div id="reveal-note" hidden></div>
+      <div id="arrow" hidden>▲</div>
+      <canvas id="minimap" width="189" height="198"></canvas>
+      <div id="msg"></div>
+      <div id="radio"></div>
+      <div id="ready"></div>
+      <div id="dot"></div>
+      <canvas id="map" width="420" height="440" hidden></canvas>
+      <div id="lock-hint" hidden>Clique pour regarder à la souris</div>
+    </div>
+
+    <section id="menu" class="screen">
+      <h1>DÉLESTAGE</h1>
+      <p class="sub">Un petit hôpital de comté, au Kansas. Alerte tornade. Le groupe électrogène coupe le courant par moments, et il n'est pas seul dans les couloirs.</p>
+      <nav>
+        <button data-go="hub">Jouer</button>
+        <button data-go="howto">Comment jouer</button>
+        <button data-go="settings">Réglages</button>
+      </nav>
+      <p class="foot">Avec un casque, c'est mieux : on les entend avant de les voir.</p>
+    </section>
+
+    <section id="hub" class="screen" hidden>
+      <h2>Salle de garde</h2>
+      <p class="sub" id="hub-points"></p>
+      <div class="hub-cols">
+        <div>
+          <h3>Étages</h3>
+          <ol id="hub-floors"></ol>
+        </div>
+        <div>
+          <h3>Pouvoirs <small>(deux équipés)</small></h3>
+          <ul id="hub-powers"></ul>
+        </div>
+      </div>
+      <nav>
+        <button data-go="menu">Retour</button>
+        <button data-go="reset" class="danger">Tout recommencer</button>
+      </nav>
+    </section>
+
+    <section id="howto" class="screen" hidden>
+      <h2>Comment jouer</h2>
+      <p>Sur chaque étage : ramasse toutes les gélules. La grille de la pharmacie, au centre, s'ouvre alors, et les monstres deviennent fous. Prends la clé dans la pharmacie, puis cours jusqu'à l'ascenseur (la colonne verte), là où tu es entré. À partir de l'étage 2, prendre la clé réveille <b>le Disjoncteur</b>.</p>
+      <p>La souris pour regarder (clique d'abord dans le jeu), <b>ZQSD</b> pour marcher, <b>Espace</b> ou <b>Maj</b> pour courir. <b>Clic gauche</b> ou <b>A</b> : pouvoir 1, <b>clic droit</b> ou <b>E</b> : pouvoir 2. <b>R</b> ou clic du milieu : demi-tour. <b>M</b> : grande carte. <b>Échap</b> : pause.</p>
+      <p>Les deux <b>fusées</b> rouges aveuglent tous les monstres 15 s. La <b>gélule rouge</b> te les montre à travers les murs pendant une minute. Deux <b>objets perdus</b> traînent sur chaque étage. 100 gélules d'affilée sans mourir rendent une vie. Si tu meurs, tu repars de l'ascenseur (ou de la porte de la pharmacie après la frénésie) : les gélules prises le restent.</p>
+      <p>Un nouveau pouvoir s'ouvre avant chaque étage, à partir du 2e. Ton rang en fin d'étage (S à D) te donne des points pour les améliorer, dans la salle de garde.</p>
+      <ul id="creatures"></ul>
+      <nav><button data-go="back">Retour</button></nav>
+    </section>
+
+    <section id="settings" class="screen" hidden>
+      <h2>Réglages</h2>
+      <label>Graphismes
+        <select id="s-quality">
+          <option value="ultra">Ultra (ombres de contact dans les coins, PC puissant)</option>
+          <option value="haute">Haute</option>
+          <option value="normale">Normale (pour un PC qui rame)</option>
+        </select>
+      </label>
+      <label>Volume <input type="range" id="s-volume" min="0" max="1" step="0.05" /></label>
+      <label>Commandes
+        <select id="s-controls">
+          <option value="libres">Souris + ZQSD</option>
+          <option value="simple">Simples (flèches, virages tout seuls)</option>
+        </select>
+      </label>
+      <label>Sensibilité de la souris <input type="range" id="s-sens" min="0.3" max="3" step="0.1" /></label>
+      <label>Luminosité <input type="range" id="s-bright" min="0.6" max="2" step="0.05" /></label>
+      <label>Champ de vision <input type="range" id="s-fov" min="60" max="100" step="1" /></label>
+      <label>Difficulté
+        <select id="s-difficulty">
+          <option value="douce">Douce (monstres plus lents)</option>
+          <option value="normale">Normale</option>
+          <option value="cruelle">Cruelle</option>
+        </select>
+      </label>
+      <label>Apparitions
+        <select id="s-scares">
+          <option value="normal">Normales</option>
+          <option value="reduced">Réduites (pas de visage à la mort, pas de silhouettes)</option>
+        </select>
+      </label>
+      <label>Petite carte <input type="checkbox" id="s-map" /></label>
+      <nav><button data-go="back">Retour</button></nav>
+    </section>
+
+    <section id="pause" class="screen" hidden>
+      <h2>Pause</h2>
+      <nav>
+        <button data-go="resume">Reprendre</button>
+        <button data-go="settings">Réglages</button>
+        <button data-go="restart">Recommencer l'étage</button>
+        <button data-go="hub">Salle de garde</button>
+      </nav>
+    </section>
+
+    <section id="card" class="screen card" hidden>
+      <h2 id="card-title"></h2>
+      <p id="card-text"></p>
+      <p class="keys" id="card-keys"></p>
+      <p class="foot">Clique ou appuie sur Entrée</p>
+    </section>
+
+    <section id="result" class="screen" hidden>
+      <h2 id="result-title"></h2>
+      <div id="result-rank"></div>
+      <ul id="result-lines"></ul>
+      <p id="result-text"></p>
+      <nav>
+        <button data-go="next" id="result-next">Étage suivant</button>
+        <button data-go="hub">Salle de garde</button>
+      </nav>
+    </section>
+
+    <section id="over" class="screen" hidden>
+      <h2 id="over-title"></h2>
+      <p id="over-text"></p>
+      <nav>
+        <button data-go="restart">Recommencer l'étage</button>
+        <button data-go="hub">Salle de garde</button>
+      </nav>
+    </section>
+
+  </body>
+</html>
